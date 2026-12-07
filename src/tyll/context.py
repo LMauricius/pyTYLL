@@ -7,7 +7,8 @@ A ``Context`` turns a stream of items into a processor's result:
    which are expanded again. Only the top level is expanded; subtrees are left
    alone (an expander or evaluator calls ``ctx.expand`` on them when needed).
 2. **evaluate**: every expanded item that is a tuple whose head names a
-   ``Function`` with an evaluator under the requested key is passed to it.
+   ``Function`` with an evaluator under one of the requested keys is passed to
+   the first such evaluator.
 3. **process**: the expanded items (not the evaluator results) go to the
    processor, whose result ``run`` returns.
 
@@ -146,7 +147,7 @@ class Expansion:
 
 @dataclass(frozen=True, slots=True)
 class Function:
-    """A callable name with evaluators selected by ``run(evaluator=...)``.
+    """A callable name with evaluators selected by ``run(evaluators=...)``.
 
     ``None`` is an ordinary key: ``evaluators[None]`` is what a plain
     ``ctx.run(items)`` calls.
@@ -327,22 +328,27 @@ class Context:
     def run(
         self,
         input: Iterable[I],
-        evaluator: str | None = None,
+        evaluators: Iterable[str | None] = (None,),
         processor: Processor[Any, R] | None = None,
     ) -> R | bool:
         """Expand ``input``, call function evaluators, then process.
 
         Flow:
+        - keys = tuple(evaluators), in priority order; a bare ``str`` is a
+          TypeError (it would silently iterate as one-character keys);
         - items = list(self.expand(input)): eager, so every evaluator runs (and
           may fail) before the processor sees anything;
-        - called = False; for each item: _split -> visible function with
-          ``evaluators[evaluator]`` -> call it with (self, args); called = True
-          (a function without that evaluator is skipped; results are the
-          evaluator's business, run ignores them);
+        - called = False; for each item: _split -> visible function -> the
+          first key in ``keys`` it has an evaluator for -> call it with
+          (self, args); called = True (a function with none of the keys is
+          skipped; results are the evaluator's business, run ignores them);
         - processor given -> return processor(self, items);
           else return called.
         Evaluator errors propagate unchanged.
         """
+        if isinstance(evaluators, str):
+            raise TypeError("evaluators must be an iterable of keys, not a str")
+        keys = tuple(evaluators)
         items = list(self.expand(input))
 
         called = False
@@ -351,7 +357,10 @@ class Context:
             if split is None:
                 continue
             fn = self._lookup(split[0], "functions", "block_functions", "_functions_parent")
-            ev = fn and fn.evaluators.get(evaluator)
+            if fn is None:
+                continue
+            # First requested key the function implements wins.
+            ev = next((e for k in keys if (e := fn.evaluators.get(k)) is not None), None)
             if ev is None:
                 continue
             ev(self, split[1])

@@ -185,9 +185,26 @@ def test_run_named_evaluator_skips_functions_without_it():
     ctx = Context()
     ctx.functions += Function("f", {"check": recorder(log, "f")})
     ctx.functions += Function("g", {None: recorder(log, "g")})
-    assert ctx.run([("f", 1), ("g", 2)], "check") is True
+    assert ctx.run([("f", 1), ("g", 2)], ["check"]) is True
     assert log == [("f", [1])]
-    assert ctx.run([("g", 2)], "check") is False
+    assert ctx.run([("g", 2)], ["check"]) is False
+
+
+def test_run_first_listed_evaluator_wins():
+    log = []
+    ctx = Context()
+    ctx.functions += Function("f", {"fast": recorder(log, "fast"), None: recorder(log, None)})
+    ctx.functions += Function("g", {None: recorder(log, "g")})
+    assert ctx.run([("f", 1), ("g", 2)], ["fast", None]) is True
+    assert log == [("fast", [1]), ("g", [2])]
+    log.clear()
+    assert ctx.run([("f", 1)], [None, "fast"]) is True
+    assert log == [(None, [1])]
+
+
+def test_run_rejects_bare_str_evaluators():
+    with pytest.raises(TypeError):
+        Context().run([], "check")
 
 
 def test_run_processor_gets_expanded_items():
