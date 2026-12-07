@@ -27,3 +27,10 @@ class TyllSyntaxError(TyllError, ValueError):
         # so the parser carries nothing but an offset on the happy path.
         # Final message: "<line>:<column>: <message> (rule <rule>)".
         ...
+
+
+class TyllEvalError(TyllError):
+    """An evaluation failure raised by the library itself (not by user evaluators).
+
+    Currently: expansions nested deeper than ``Context.max_expansion_depth``.
+    """
