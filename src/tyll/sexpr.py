@@ -20,23 +20,33 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sized
 from dataclasses import dataclass
+from math import copysign, inf, log2
 from typing import Final, TypeAlias
 
 # ============================================================================
 # Utilities
 # ============================================================================
 
-def _pow_is_reasonable(base: int, exponent: int) -> bool:
-    """Tell whether ``base ** abs(exponent)`` is cheap enough to compute eagerly.
+def _log2_magnitude(mantissa: int, base: int, exponent: int) -> float:
+    """An upper bound of ``log2(abs(mantissa * base ** exponent))``, without computing the power.
 
     Why: ``Number`` keeps the exponent unevaluated, so ``1_+999999999`` costs
     nothing at parse time. ``Number.value`` must not silently allocate
-    gigabytes either; it uses this guard to short-circuit to ``inf``/``0.0``
-    for ``Real`` and to raise ``OverflowError`` for ``Integer``.
+    gigabytes either; it checks this estimate first and short-circuits to
+    ``inf``/``0.0`` for ``Real`` and raises ``OverflowError`` for ``Integer``.
+    The bound exceeds the true value by less than one bit (``bit_length``
+    rounds the mantissa up to a power of two).
     """
-    # Compare the bit length of the result against a fixed budget
-    # (abs(exponent) * log2(base) <= limit), without computing the power.
-    ...
+    return mantissa.bit_length() + exponent * log2(base)
+
+
+# Integer.value refuses results above this many bits (128 KiB of digits).
+_INT_BITS: Final = 1 << 20
+
+# Real.value gives inf above and 0.0 below these magnitudes (floats span
+# 2**-1074 to 2**1024; the margin covers the estimate's error).
+_FLOAT_MAX_BITS: Final = 1100
+_FLOAT_MIN_BITS: Final = -1100
 
 
 # ============================================================================
@@ -78,9 +88,14 @@ class Integer(Number):
 
     @property
     def value(self) -> int:
-        # mantissa * base ** exponent, guarded by _pow_is_reasonable
+        # mantissa * base ** exponent, guarded by _log2_magnitude
         # (OverflowError when the result would be unreasonably large).
-        ...
+        m = self.mantissa
+        if not m:
+            return 0
+        if _log2_magnitude(m, self.base, self.exponent) > _INT_BITS:
+            raise OverflowError(f"integer value too large: {self!r}")
+        return m * self.base ** self.exponent
 
 
 class Real(Number):
@@ -91,10 +106,23 @@ class Real(Number):
     @property
     def value(self) -> float:
         # Correctly rounded float of mantissa * base ** exponent:
-        # - exponent >= 0: float(mantissa * base ** exponent), inf when too large;
+        # - out of float range by the estimate -> signed inf / 0.0, nothing computed;
+        # - exponent >= 0: float(mantissa * base ** exponent), inf on overflow;
         # - exponent < 0: mantissa / base ** -exponent (int true division is
-        #   correctly rounded), 0.0 when the divisor is unreasonably large.
-        ...
+        #   correctly rounded). The divisor is at most _FLOAT_MIN_BITS larger
+        #   than the mantissa, so its cost is bounded by the written digits.
+        m, b, e = self.mantissa, self.base, self.exponent
+        if not m:
+            return 0.0
+        bits = _log2_magnitude(m, b, e)
+        if bits > _FLOAT_MAX_BITS:
+            return copysign(inf, m)
+        if bits < _FLOAT_MIN_BITS:
+            return copysign(0.0, m)
+        try:
+            return float(m * b ** e) if e >= 0 else m / b ** -e
+        except OverflowError:
+            return copysign(inf, m)
 
 
 # ============================================================================
@@ -111,12 +139,12 @@ SExpr: TypeAlias = "str | Number | Iterable[SExpr]"
 def is_atom(x: SExpr) -> bool:
     """True for strings, numbers and nil."""
     # str/Number first (str is iterable), then nil.
-    ...
+    return isinstance(x, (str, Number)) or is_nil(x)
 
 
 def is_tuple(x: SExpr) -> bool:
     """True for every non-``str`` iterable, including nil."""
-    ...
+    return not isinstance(x, str) and isinstance(x, Iterable)
 
 
 def is_nil(x: SExpr) -> bool:
@@ -125,4 +153,4 @@ def is_nil(x: SExpr) -> bool:
     An unsized iterable (a generator) is never reported as nil, since testing
     it would consume it.
     """
-    ...
+    return not isinstance(x, str) and isinstance(x, Iterable) and isinstance(x, Sized) and not len(x)

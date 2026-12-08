@@ -8,7 +8,7 @@ They hold for the implementation commits in `plans/implementation.md`; don't reo
 
 - The APIs of `context.py` and `simple_runtime.py` are approved and frozen. Signatures, names and docstrings stay; only `...` bodies get filled.
 - The flow comments inside each stub are the specification. Where a comment and a docstring disagree, ask before choosing.
-- The `sexpr.py` stubs (`Integer.value`, `Real.value`, `_pow_is_reasonable`, `is_atom`, `is_tuple`, `is_nil`) stay unfilled for now.
+- The reader and the data model (`sexpr.py`) are implemented, so tests may use `parse` and `Number.value`.
 - One commit per task, one chat per commit. The user creates branches and commits; the agent never runs git write operations.
 - Spec or code problems found on the way go into `plans/known-issues/<topic>.md` as `[Issue]` tasks.
 
@@ -80,8 +80,7 @@ About:
 
 ## [Note] Testing notes
 
-- The parser is a skeleton, so tests build S-expressions as Python tuples and construct numbers directly (`Integer(1, 10, 0)`).
-- Anything that needs `Number.value` or `is_nil` fails until the `sexpr.py` stubs exist. Mark those tests `xfail(reason="sexpr stubs")` instead of filling the stubs.
+- Tests may build input with `parse`, or as Python tuples with numbers constructed directly (`Integer(1, 10, 0)`).
 - `tests/test_context.py` still describes the previous API; commit 1 rewrites it.
 - Accepted risk to test and document, not fix: a parameter named like a function captures a positional call (`(f (list 1))` with parameter `list`). The intended future fix is the explicit `arg` marker (`{f; arg list: ...}`).
 

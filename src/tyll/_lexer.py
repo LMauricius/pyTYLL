@@ -15,10 +15,16 @@ A token is a plain tuple ``(kind, value, pos)`` (cheapest Python record):
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from typing import Final
 
-from .sexpr import Number
+from ._chars import (
+    BACKSLASH, CLOSE as _CLOSE_CHAR, HASH, NEWLINE as _NEWLINE_CHAR, OPEN as _OPEN_CHAR, OPERATOR, PUNCT,
+    QUOTE, SEPARATOR, SPACE, WORD, classify, is_closer, is_opener,
+)
+from .errors import TyllSyntaxError
+from .sexpr import Integer, Number, Real
 
 ATOM: Final = 0
 OPEN: Final = 1
@@ -28,9 +34,56 @@ NEWLINE: Final = 4
 
 Token = tuple[int, "str | Number | None", int]
 
+_DIGITS: Final = "0123456789"
+_HEX_DIGITS: Final = frozenset("0123456789abcdefABCDEF")
+# Base prefix letter -> (base, digits of that base).
+_BASES: Final = {"x": (16, _HEX_DIGITS), "b": (2, frozenset("01")), "o": (8, frozenset("01234567"))}
+_DECIMAL: Final = frozenset(_DIGITS)
+
+_SIMPLE_ESCAPES: Final = {
+    "n": "\n", "_": " ", "t": "\t", "v": "\v", "r": "\r",
+    "b": "\b", "a": "\a", "f": "\f", "e": "\x1b", "0": "\0",
+}
+_HEX_ESCAPES: Final = {"x": 2, "u": 4, "U": 8}  # letter -> number of hex digits
+_PUNCT_ESCAPES: Final = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^`{|}~")  # ASCII punctuation except _
+
+# Stops of a normal string scan: the closing quote, an escape, a newline.
+_NORMAL_STOP: Final = re.compile(r'["\\\n]')
+
 # ============================================================================
 # Utilities
 # ============================================================================
+
+def _error(message: str, src: str, pos: int, rule: str) -> TyllSyntaxError:
+    """Why: every raise site needs the same four arguments; keeps them one line."""
+    return TyllSyntaxError(message, src, pos, rule)
+
+
+def _newline_at(src: str, pos: int) -> int:
+    """Length of the newline at ``pos``: 1 for LF, 2 for CR LF, 0 otherwise.
+
+    Why: line continuations, raw string openers and the newline token all
+    accept both forms.
+    """
+    c = src[pos:pos + 1]
+    if c == "\n":
+        return 1
+    return 2 if c == "\r" and src[pos + 1:pos + 2] == "\n" else 0
+
+
+def _flush(pending: bytearray, out: list[str], src: str, pos: int) -> None:
+    """Decode the pending ``\\x`` bytes into ``out`` and clear them.
+
+    Why: consecutive ``\\x`` escapes form one UTF-8 sequence, so they are
+    decoded together, strictly, when any other character follows (11.6).
+    """
+    if pending:
+        try:
+            out.append(pending.decode("utf-8"))
+        except UnicodeDecodeError:
+            raise _error("invalid UTF-8 in \\x escapes", src, pos, "11.6") from None
+        pending.clear()
+
 
 def _decode_escape(src: str, pos: int, out: list[str], pending: bytearray) -> int:
     """Decode one escape sequence at ``src[pos] == "\\"``; return the next position.
@@ -43,7 +96,79 @@ def _decode_escape(src: str, pos: int, out: list[str], pending: bytearray) -> in
     - ``\\U`` above 0x10FFFF, unknown letters, ``\\`` + space or EOF -> 11.6.
     The caller flushes ``pending`` at the end of the token.
     """
-    ...
+    c = src[pos + 1:pos + 2]
+    if c in _HEX_ESCAPES:  # c may be "" at EOF; "" is no key
+        end = pos + 2 + _HEX_ESCAPES[c]
+        digits = src[pos + 2:end]
+        # Explicit digit test: int(_, 16) would accept "_", "+" and spaces.
+        if len(digits) != end - pos - 2 or not _HEX_DIGITS.issuperset(digits):
+            raise _error(f"\\{c} needs {end - pos - 2} hex digits", src, pos, "11.6")
+        code = int(digits, 16)
+        if c == "x":
+            pending.append(code)
+            return end
+        if code > 0x10FFFF:
+            raise _error("code point above 0x10FFFF", src, pos, "11.6")
+        ch = chr(code)
+    elif c in _SIMPLE_ESCAPES:
+        ch, end = _SIMPLE_ESCAPES[c], pos + 2
+    elif c in _PUNCT_ESCAPES:
+        ch, end = c, pos + 2
+    else:
+        raise _error(f"invalid escape sequence \\{c}", src, pos, "11.6")
+    _flush(pending, out, src, pos)
+    out.append(ch)
+    return end
+
+
+def _digits(src: str, pos: int, valid: frozenset[str]) -> int:
+    """End of a run of digits of ``valid`` with single ``_`` separators.
+
+    Why: integer and fraction parts share the separator rule (6 numbers
+    rule 3): a ``_`` counts only between two digits; anything else ends the
+    part (and starts the suffix or the exponent).
+    """
+    n = len(src)
+    while pos < n:
+        c = src[pos]
+        if c in valid:
+            pos += 1
+        elif c == "_" and pos + 1 < n and src[pos + 1] in valid:
+            pos += 2
+        else:
+            break
+    return pos
+
+
+def _scan_text(src: str, pos: int) -> tuple[str, int]:
+    """Scan a run of word characters and escapes; return the decoded text and its end.
+
+    Why separate: simple strings and number suffixes are the same run
+    (3.5, 6 numbers rule 4); only the nil test differs. A backslash before
+    a newline is a line continuation and ends the run.
+    """
+    n = len(src)
+    out: list[str] = []
+    pending = bytearray()
+    seg = pos  # start of the literal segment not yet copied to out
+    while pos < n:
+        c = src[pos]
+        if c == "\\":
+            if _newline_at(src, pos + 1):
+                break
+            if seg < pos:
+                _flush(pending, out, src, seg)
+                out.append(src[seg:pos])
+            pos = seg = _decode_escape(src, pos, out, pending)
+        elif classify(c) == WORD:
+            pos += 1
+        else:
+            break
+    if seg < pos:
+        _flush(pending, out, src, seg)
+        out.append(src[seg:pos])
+    _flush(pending, out, src, pos)
+    return "".join(out), pos
 
 
 def _scan_number(src: str, pos: int, sign: int) -> tuple[Number, int] | None:
@@ -60,7 +185,44 @@ def _scan_number(src: str, pos: int, sign: int) -> tuple[Number, int] | None:
     6. Integer when no fraction and exponent >= 0, else Real;
        mantissa = int(digits, base) * sign.
     """
-    ...
+    n = len(src)
+
+    # 1. Base prefix
+    base, valid = 10, _DECIMAL
+    if src[pos] == "0" and (b := _BASES.get(src[pos + 1:pos + 2])):
+        base, valid = b
+        if src[pos + 2:pos + 3] not in valid:  # "" (EOF) is never in a set of digits
+            return None
+        pos += 2
+
+    # 2.-3. Integer and fraction digits
+    int_end = _digits(src, pos, valid)
+    text = src[pos:int_end].replace("_", "")
+    fraction = 0
+    pos = int_end
+    if src[pos:pos + 1] == "." and src[pos + 1:pos + 2] in valid:
+        frac_end = _digits(src, pos + 1, valid)
+        frac = src[pos + 1:frac_end].replace("_", "")
+        text += frac
+        fraction = len(frac)
+        pos = frac_end
+
+    # 4. Exponent: "_", sign, decimal digits (no separators).
+    exponent = 0
+    if src[pos:pos + 1] == "_" and src[pos + 1:pos + 2] in ("+", "-") and src[pos + 2:pos + 3] in _DECIMAL:
+        exp_end = pos + 3
+        while exp_end < n and src[exp_end] in _DECIMAL:
+            exp_end += 1
+        exponent = int(src[pos + 1:exp_end])
+        pos = exp_end
+
+    # 5. Suffix
+    suffix, end = _scan_text(src, pos)
+
+    # 6. Class
+    mantissa = int(text, base) * sign
+    cls = Integer if not fraction and exponent >= 0 else Real
+    return cls(mantissa, base, exponent - fraction, suffix), end
 
 
 def _scan_word(src: str, pos: int) -> tuple[str | None, int]:
@@ -68,7 +230,8 @@ def _scan_word(src: str, pos: int) -> tuple[str | None, int]:
 
     ``nil`` only when the raw source slice is exactly ``nil`` (no escapes).
     """
-    ...
+    text, end = _scan_text(src, pos)
+    return (None if end - pos == 3 and src.startswith("nil", pos) else text), end
 
 
 def _scan_normal_string(src: str, pos: int) -> tuple[str, int]:
@@ -76,7 +239,25 @@ def _scan_normal_string(src: str, pos: int) -> tuple[str, int]:
 
     LF or line continuation before the closing quote -> 11.4; EOF -> 11.3.
     """
-    ...
+    start = pos
+    out: list[str] = []
+    pending = bytearray()
+    seg = pos = pos + 1
+    while m := _NORMAL_STOP.search(src, pos):
+        pos = m.start()
+        c = src[pos]
+        if c == "\n":
+            raise _error("newline inside a normal string", src, pos, "11.4")
+        if seg < pos:
+            _flush(pending, out, src, seg)
+            out.append(src[seg:pos])
+        if c == '"':
+            _flush(pending, out, src, pos)
+            return "".join(out), pos + 1
+        if _newline_at(src, pos + 1):
+            raise _error("line continuation inside a normal string", src, pos, "11.4")
+        pos = seg = _decode_escape(src, pos, out, pending)
+    raise _error("unterminated string", src, start, "11.3")
 
 
 def _scan_raw_string(src: str, pos: int) -> tuple[str, int]:
@@ -91,7 +272,33 @@ def _scan_raw_string(src: str, pos: int) -> tuple[str, int]:
        - otherwise -> 11.5;
     3. join content lines with "\\n"; EOF before the closing line -> 11.3.
     """
-    ...
+    n = len(src)
+    line_start = src.rfind("\n", 0, pos) + 1
+    indent_end = line_start
+    while src[indent_end] in " \t":
+        indent_end += 1
+    prefix = src[line_start:indent_end] + " " * (pos - indent_end)
+    closing = prefix + '"'
+    width = len(prefix)
+
+    lines: list[str] = []
+    line = pos + 1 + _newline_at(src, pos + 1)
+    while line < n:
+        eol = src.find("\n", line)
+        if eol < 0:
+            eol = n
+        # The CR of a CR LF pair is not content.
+        text_end = eol - 1 if eol > line and src[eol - 1] == "\r" and eol < n else eol
+        if src.startswith(closing, line):
+            return "\n".join(lines), line + width + 1
+        if src.startswith(prefix, line) and src[line + width:line + width + 1] in (" ", "\t") and line + width < text_end:
+            lines.append(src[line + width + 1:text_end])
+        elif text_end - line <= width and not src[line:text_end].strip(" \t"):
+            lines.append("")
+        else:
+            raise _error("raw string line with wrong indentation", src, line, "11.5")
+        line = eol + 1
+    raise _error("unterminated raw string", src, pos, "11.3")
 
 
 def _skip_block_comment(src: str, pos: int) -> int:
@@ -101,7 +308,24 @@ def _skip_block_comment(src: str, pos: int) -> int:
     level; everything else (including quotes, backslashes, newlines and
     forbidden characters) is skipped. EOF -> 11.3.
     """
-    ...
+    # Every event involves a "#", so jump between them with str.find instead
+    # of testing each character. `done` is the first unconsumed position: a
+    # closer before "#" counts only if no earlier event consumed it.
+    n = len(src)
+    depth = 1
+    done = pos + 2
+    while (j := src.find("#", done)) >= 0:
+        if j > done and is_closer(src[j - 1]):
+            depth -= 1
+            done = j + 1
+            if not depth:
+                return done
+        elif j + 1 < n and is_opener(src[j + 1]):
+            depth += 1
+            done = j + 2
+        else:
+            done = j + 1
+    raise _error("unterminated block comment", src, pos, "11.3")
 
 
 # ============================================================================
@@ -128,4 +352,89 @@ def tokenize(src: str) -> Iterator[Token]:
       else _scan_word.
     - FORBIDDEN -> 11.9.
     """
-    ...
+    n = len(src)
+    pos = 0
+    gap = True
+    while pos < n:
+        c = src[pos]
+        k = classify(c)
+
+        # Atoms (most frequent first)
+        if k == WORD:
+            r = None
+            if c in _DIGITS or (c == "." and src[pos + 1:pos + 2] in _DECIMAL):
+                r = _scan_number(src, pos, 1)
+            value, end = r or _scan_word(src, pos)
+            yield ATOM, value, pos
+            pos, gap = end, False
+        elif k == SPACE:
+            pos += 1
+            while pos < n and src[pos] in " \t":
+                pos += 1
+            gap = True
+        elif k == _OPEN_CHAR:
+            yield OPEN, c, pos
+            pos += 1
+            gap = True
+        elif k == _CLOSE_CHAR:
+            yield CLOSE, c, pos
+            pos += 1
+            gap = False
+        elif k == _NEWLINE_CHAR:
+            width = _newline_at(src, pos)
+            if not width:
+                raise _error("CR not followed by LF", src, pos, "11.9")
+            yield NEWLINE, None, pos
+            pos += width
+            gap = True
+        elif k == SEPARATOR:
+            yield SEP, c, pos
+            pos += 1
+            gap = True
+        elif k == OPERATOR:
+            end = pos + 1
+            while end < n and classify(src[end]) == OPERATOR:
+                end += 1
+            # Signed number (3.6): a lone sign after a gap, followed by a number word.
+            if gap and end == pos + 1 and c in "+-" and end < n and (
+                src[end] in _DIGITS or (src[end] == "." and src[end + 1:end + 2] in _DECIMAL)
+            ) and (r := _scan_number(src, end, -1 if c == "-" else 1)):
+                yield ATOM, r[0], pos
+                pos = r[1]
+            else:
+                yield ATOM, src[pos:end], pos
+                pos = end
+            gap = False
+        elif k == QUOTE:
+            width = _newline_at(src, pos + 1)
+            value, end = _scan_raw_string(src, pos) if width else _scan_normal_string(src, pos)
+            yield ATOM, value, pos
+            pos, gap = end, False
+        elif k == PUNCT:
+            yield ATOM, c, pos
+            pos += 1
+            gap = False
+
+        # Comments and continuations: no token, only a gap
+        elif k == HASH:
+            if pos + 1 < n and is_opener(src[pos + 1]):
+                pos = _skip_block_comment(src, pos)
+            else:
+                end = src.find("\n", pos)
+                if end < 0:
+                    end = n
+                elif src[end - 1] == "\r":
+                    end -= 1  # stop before the CR LF newline, not inside it
+                pos = end
+            gap = True
+        elif k == BACKSLASH:
+            width = _newline_at(src, pos + 1)
+            if width:
+                pos += 1 + width
+                gap = True
+            else:
+                value, end = _scan_word(src, pos)
+                yield ATOM, value, pos
+                pos, gap = end, False
+        else:  # FORBIDDEN
+            raise _error(f"forbidden character U+{ord(c):04X}", src, pos, "11.9")

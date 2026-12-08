@@ -20,7 +20,7 @@ WORD: Final = 0       # letters, digits, . _ ' and other non-ASCII (escapes hand
 OPERATOR: Final = 1   # ! $ % & * + - / < = > ? @ ^ | ~ ` and non-ASCII Sm
 PUNCT: Final = 2      # non-ASCII P* (Pc Pd Ps Pe Pi Pf Po), one atom per character
 SPACE: Final = 3      # space, tab
-NEWLINE: Final = 4    # LF (CR is handled by the lexer: valid only before LF)
+NEWLINE: Final = 4    # LF and CR (the lexer accepts CR only before LF)
 OPEN: Final = 5       # ( [ {
 CLOSE: Final = 6      # ) ] }
 SEPARATOR: Final = 7  # , ; :
@@ -34,8 +34,32 @@ FORBIDDEN: Final = 11 # Cc (except tab, LF, CR), Cf, Z* except space
 # ASCII table
 # ============================================================================
 
-# 128 entries indexed by ord(c); built once at import from the explicit sets above.
-_ASCII: Final[tuple[int, ...]] = ...
+def _ascii_table() -> tuple[int, ...]:
+    """Build the ASCII table once at import.
+
+    Why a function: keeps the temporary list and loop names out of the module.
+    Everything not listed (other control characters, DEL) is FORBIDDEN.
+    """
+    table = [FORBIDDEN] * 128
+    for chars, cls in (
+        ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._'", WORD),
+        ("!$%&*+-/<=>?@^|~`", OPERATOR),
+        (" \t", SPACE),
+        ("\n\r", NEWLINE),
+        ("([{", OPEN),
+        (")]}", CLOSE),
+        (",;:", SEPARATOR),
+        ('"', QUOTE),
+        ("\\", BACKSLASH),
+        ("#", HASH),
+    ):
+        for c in chars:
+            table[ord(c)] = cls
+    return tuple(table)
+
+
+# 128 entries indexed by ord(c).
+_ASCII: Final[tuple[int, ...]] = _ascii_table()
 
 
 # ============================================================================
@@ -51,20 +75,28 @@ def _classify_unicode(c: str) -> int:
     Mapping: Sm -> OPERATOR; P* -> PUNCT; Cc, Cf, Z* -> FORBIDDEN; else WORD.
     Note: non-ASCII Sc/Sk are WORD (only ASCII $ ^ ` are operators).
     """
-    ...
+    cat = unicodedata.category(c)
+    if cat == "Sm":
+        return OPERATOR
+    if cat[0] == "P":
+        return PUNCT
+    if cat in ("Cc", "Cf") or cat[0] == "Z":
+        return FORBIDDEN
+    return WORD
 
 
 def classify(c: str) -> int:
     """Class of one character outside strings and comments."""
     # ASCII table hit, else _classify_unicode.
-    ...
+    o = ord(c)
+    return _ASCII[o] if o < 128 else _classify_unicode(c)
 
 
 def is_opener(c: str) -> bool:
     """Block comment opener: | ( [ { or Unicode Ps/Pi."""
-    ...
+    return c in "|([{" if c < "\x80" else unicodedata.category(c) in ("Ps", "Pi")
 
 
 def is_closer(c: str) -> bool:
     """Block comment closer: | ) ] } or Unicode Pe/Pf."""
-    ...
+    return c in "|)]}" if c < "\x80" else unicodedata.category(c) in ("Pe", "Pf")

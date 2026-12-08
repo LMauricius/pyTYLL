@@ -41,3 +41,20 @@ pyTYLL scans left to right: `#` followed by an opener nests first, then a closer
 
 tyll.mgff lists character categories from Unicode 17.0.
 Python's `unicodedata` follows the version bundled with the interpreter, so rare characters may classify differently.
+
+## [Issue] Fraction right after a base prefix
+    kind: design
+    severity: low
+    done: false
+
+Rules.md 6.2 lets the integer digits be left out when a fractional part follows, but also requires a base prefix to be followed by a digit of its base.
+`0x.8` satisfies the first rule and breaks the second.
+pyTYLL applies the prefix rule, so `0x.8` is a simple string.
+
+## [Issue] Uppercase base prefixes
+    kind: design
+    severity: low
+    done: false
+
+The spec names only `0x`, `0b` and `0o`.
+pyTYLL treats `0X10` as the number 0 with the suffix `X10`.

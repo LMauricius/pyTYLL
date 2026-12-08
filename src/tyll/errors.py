@@ -26,7 +26,11 @@ class TyllSyntaxError(TyllError, ValueError):
         # (source.count("\n", 0, pos), pos - source.rfind("\n", 0, pos)),
         # so the parser carries nothing but an offset on the happy path.
         # Final message: "<line>:<column>: <message> (rule <rule>)".
-        ...
+        self.pos = pos
+        self.line = source.count("\n", 0, pos) + 1
+        self.column = pos - source.rfind("\n", 0, pos)
+        self.rule = rule
+        super().__init__(f"{self.line}:{self.column}: {message} (rule {rule})")
 
 
 class TyllEvalError(TyllError):

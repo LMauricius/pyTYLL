@@ -7,11 +7,10 @@ Each issue states its effect and, where one exists, the intended direction.
 ## [Issue] Arithmetic depends on unimplemented number values
     kind: blocker
     severity: high
-    done: false
+    done: true
 
 `_num` reads `Number.value`, and `_truthy` calls `is_nil`.
-Both are still stubs in `sexpr.py`, so arithmetic, comparisons and truth tests return wrong results until the data model is implemented.
-Tests for these built-ins can't pass before then.
+Both were stubs in `sexpr.py`; the data model is now implemented, so arithmetic, comparisons and truth tests can work.
 
 ## [Issue] Compound units are not supported
     kind: limitation
