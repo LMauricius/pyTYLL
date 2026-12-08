@@ -1,15 +1,43 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
 name = "pytyll"
 version = "0.1.0"
 description = "Reader for TYLL (Tiny List-based Language)"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "LMauricius", email = "mauriciosmit100@gmail.com" }]
 requires-python = ">=3.12"
+keywords = ["tyll", "parser", "s-expression", "lisp", "reader"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Interpreters",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/LMauricius/pyTYLL"
+Issues = "https://github.com/LMauricius/pyTYLL/issues"
+Specification = "https://github.com/LMauricius/TYLL-spec"
 
 [project.optional-dependencies]
 test = ["pytest"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/tyll"]
+
+# Whitelist: keeps plans/ and the deps/ submodule out of the sdist.
+# pyproject.toml, README.md and LICENSE are always included by hatchling.
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests"]
+exclude = ["__pycache__"]
