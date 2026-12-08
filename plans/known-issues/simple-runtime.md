@@ -42,11 +42,13 @@ As a result:
 
 An argument is named when it is a 2-tuple whose head is a parameter name.
 Because the runtime is a Lisp-2, a parameter may share its name with a function.
+The definition-time name check rejects `(defun f (list) ...)`, but not a function defined after the parameter, or one registered from Python.
 Then a positional call expression is read as a named argument:
 
 ```tyll
-(defun f (list) (car list))
-(f (list 1))   # binds list = 1, not list = (1)
+(defun f (x) x)
+# a function x is defined later
+(f (x 1))   # binds x = 1, not x = (x 1) evaluated
 ```
 
 The same happens with any one-argument call whose function is named like a parameter.

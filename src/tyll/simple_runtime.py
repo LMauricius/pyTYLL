@@ -45,12 +45,14 @@ quantity, ``/`` keeps or cancels them; compound units are not supported.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Sequence
+import reprlib
+from collections.abc import Callable, Iterable, Iterator, Sequence, Sized
 from dataclasses import dataclass
+from math import isfinite
 from types import MappingProxyType
 from typing import TypeAlias
 
-from .context import Context, Evaluator, Expansion, FrozenNameSet, Function
+from .context import Context, Evaluator, Expansion, FrozenNameSet, Function, name_key
 from .errors import TyllEvalError
 from .sexpr import NIL, Integer, Number, Real, SExpr, is_nil
 
@@ -79,7 +81,7 @@ def _variable_expand(ctx: Context, args: Iterator[SExpr]) -> Iterable[Value]:
     self-referencing bound method, which would make every binding a GC cycle).
     """
     # raise TyllEvalError("variables are read by simple_runtime.evaluate, not expanded")
-    ...
+    raise TyllEvalError("variables are read by simple_runtime.evaluate, not expanded")
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,7 +100,7 @@ class _Variable(Expansion):
 def _variable(name: str, value: Value) -> _Variable:
     """Why: one place that fills the fixed fields (shared expander, no hook)."""
     # _Variable(name, _variable_expand, None, value)
-    ...
+    return _Variable(name, _variable_expand, None, value)
 
 
 # Numbers never name variables, macros or functions in this runtime. A block
@@ -126,7 +128,11 @@ def _scope(parent: Context, names: Iterable[str], values: Iterable[Value]) -> Co
     # for n, v in zip(names, values): reg[n] = _variable(n, v)
     #   (direct dict store: a str is its own key, no _strict_key)
     # return scope
-    ...
+    scope = parent.child(block_expansions=_SCOPE_BLOCKS, block_functions=_BLOCK)
+    reg = scope.expansions[VARS]
+    for n, v in zip(names, values):
+        reg[n] = _variable(n, v)
+    return scope
 
 
 def _check_not_function(ctx: Context, names: Iterable[str]) -> None:
@@ -137,7 +143,9 @@ def _check_not_function(ctx: Context, names: Iterable[str]) -> None:
     call.
     """
     # for n in names: ctx.function(n) is not None -> TyllEvalError
-    ...
+    for n in names:
+        if ctx.function(n) is not None:
+            raise TyllEvalError(f"variable name {n!r} is a visible function")
 
 
 def _num(x: Value) -> int | float:
@@ -147,7 +155,9 @@ def _num(x: Value) -> int | float:
     """
     # type check Number -> x.value (Number.value: stub in sexpr.py);
     # else TyllEvalError.
-    ...
+    if not isinstance(x, Number):
+        raise TyllEvalError(f"not a number: {reprlib.repr(x)}")
+    return x.value
 
 
 # Suffix (unit) rules. A suffix is opaque text: units are never converted or
@@ -161,7 +171,11 @@ def _same_suffix(values: Sequence[Number]) -> str:
     compare only in the same unit, and the result keeps it.
     """
     # s = values[0].suffix; any other differs -> TyllEvalError; return s.
-    ...
+    s = values[0].suffix
+    for v in values:
+        if v.suffix != s:
+            raise TyllEvalError(f"mismatched units: {s!r} and {v.suffix!r}")
+    return s
 
 
 def _mul_suffix(values: Sequence[Number]) -> str:
@@ -171,7 +185,13 @@ def _mul_suffix(values: Sequence[Number]) -> str:
     two quantities needs a compound unit (``2m * 3m``), which raises.
     """
     # found = ""; for v: v.suffix and found -> TyllEvalError; found = v.suffix or found
-    ...
+    found = ""
+    for v in values:
+        if v.suffix:
+            if found:
+                raise TyllEvalError(f"compound unit: {found!r} * {v.suffix!r}")
+            found = v.suffix
+    return found
 
 
 def _div_suffix(x: Number, y: Number, cancel: bool) -> str:
@@ -185,7 +205,11 @@ def _div_suffix(x: Number, y: Number, cancel: bool) -> str:
     # y.suffix == "" -> x.suffix;
     # x.suffix == y.suffix -> "" if cancel else x.suffix;
     # else TyllEvalError.
-    ...
+    if not y.suffix:
+        return x.suffix
+    if x.suffix == y.suffix:
+        return "" if cancel else x.suffix
+    raise TyllEvalError(f"compound unit: {x.suffix!r} / {y.suffix!r}")
 
 
 def _number(v: int | float, suffix: str) -> Number:
@@ -198,19 +222,24 @@ def _number(v: int | float, suffix: str) -> Number:
     # int -> Integer(v, 10, 0, suffix);
     # finite float -> n, d = v.as_integer_ratio(); Real(n, 2, -(d.bit_length() - 1), suffix);
     # inf/nan -> TyllEvalError (no TYLL spelling).
-    ...
+    if isinstance(v, int):
+        return Integer(v, 10, 0, suffix)
+    if not isfinite(v):
+        raise TyllEvalError(f"result has no TYLL spelling: {v}")
+    n, d = v.as_integer_ratio()
+    return Real(n, 2, -(d.bit_length() - 1), suffix)
 
 
 def _truthy(x: Value) -> bool:
     """Why: nil is the only false value; atoms and functions are true."""
     # str/Number/Function -> True; else not is_nil(x) (is_nil: stub in sexpr.py).
-    ...
+    return isinstance(x, (str, Number, Function)) or not is_nil(x)
 
 
 def _bool(b: bool) -> SExpr:
     """Why: predicates must return S-expressions: ``t`` or nil."""
     # TRUE if b else NIL
-    ...
+    return TRUE if b else NIL
 
 
 def _special(name: str, ev: Evaluator) -> Function:
@@ -219,7 +248,7 @@ def _special(name: str, ev: Evaluator) -> Function:
     Why: ``quote``, ``if``, ``defun``... decide themselves what to evaluate.
     """
     # Function(name, {RUN: ev})
-    ...
+    return Function(name, {RUN: ev})
 
 
 def _function(
@@ -234,7 +263,9 @@ def _function(
     """
     # ev = lambda ctx, args: body(ctx, params.bind(args, lambda a: evaluate(ctx, a)))
     # return Function(name, {RUN: ev})
-    ...
+    def ev(ctx: Context, args: Iterator[SExpr]) -> Value:
+        return body(ctx, params.bind(args, lambda a: evaluate(ctx, a)))
+    return Function(name, {RUN: ev})
 
 
 def _strict(name: str, fn: Callable[..., Value], params: str | None = None) -> Function:
@@ -249,7 +280,17 @@ def _strict(name: str, fn: Callable[..., Value], params: str | None = None) -> F
     """
     # params None -> Function(name, {RUN: lambda ctx, args: fn([evaluate(ctx, a) for a in args])})
     # else -> _function(name, Params.parse(params.split()), lambda ctx, vs: fn(*vs))
-    ...
+    def apply(values: list[Value]) -> Value:
+        # Huge exact numbers (int -> float conversion, Integer.value) overflow
+        # inside the plain functions; report them like any other bad input.
+        try:
+            return fn(values) if params is None else fn(*values)
+        except OverflowError as e:
+            raise TyllEvalError(f"{name}: {e}") from None
+
+    if params is None:
+        return Function(name, {RUN: lambda ctx, args: apply([evaluate(ctx, a) for a in args])})
+    return _function(name, Params.parse(params.split()), lambda ctx, vs: apply(vs))
 
 
 # ============================================================================
@@ -275,7 +316,20 @@ def evaluate(ctx: Context, expr: Value) -> Value:
     Recursive: deep TYLL recursion ends in RecursionError, which
     evaluate_all turns into TyllEvalError.
     """
-    ...
+    if isinstance(expr, (str, Number)):
+        exp = ctx.expansion(expr, _ATOMS)
+        if exp is None:
+            return expr
+        return exp.value if type(exp) is _Variable else _expanded(ctx, expr)
+    if not isinstance(expr, Iterable):
+        return expr
+    it = iter(expr)
+    head = next(it, _UNSET)
+    if head is _UNSET:
+        return expr
+    if ctx.expansion(head, _MACROS) is not None:
+        return _expanded(ctx, expr)
+    return _call(ctx, expr, head, it)
 
 
 def _call(ctx: Context, expr: Value, head: SExpr, args: Iterator[SExpr]) -> Value:
@@ -286,7 +340,9 @@ def _call(ctx: Context, expr: Value, head: SExpr, args: Iterator[SExpr]) -> Valu
     """
     # fn = ctx.function(head); ev = fn and fn.evaluators.get(RUN)
     # ev None -> expr; else ev(ctx, args)
-    ...
+    fn = ctx.function(head)
+    ev = fn.evaluators.get(RUN) if fn is not None else None
+    return expr if ev is None else ev(ctx, args)
 
 
 def _expanded(ctx: Context, expr: Value) -> Value:
@@ -297,13 +353,27 @@ def _expanded(ctx: Context, expr: Value) -> Value:
     tuple -> _call. A macro producing several items acts like ``progn``.
     """
     # result = NIL; for x in ctx.expand((expr,), _MACROS): result = <rules above>
-    ...
+    result: Value = NIL
+    for x in ctx.expand((expr,), _MACROS):
+        if isinstance(x, (str, Number)):
+            var = ctx.expansion(x, (VARS,))
+            result = var.value if type(var) is _Variable else x
+        elif isinstance(x, Iterable):
+            it = iter(x)
+            head = next(it, _UNSET)
+            result = x if head is _UNSET else _call(ctx, x, head, it)
+        else:
+            result = x
+    return result
 
 
 def evaluate_seq(ctx: Context, exprs: Iterable[Value]) -> Value:
     """Evaluate ``exprs`` in order; the last value, nil when empty (``progn``)."""
     # result = NIL; for x in exprs: result = evaluate(ctx, x); return result
-    ...
+    result: Value = NIL
+    for x in exprs:
+        result = evaluate(ctx, x)
+    return result
 
 
 def evaluate_all(ctx: Context, items: Iterable[Value]) -> list[Value]:
@@ -313,7 +383,10 @@ def evaluate_all(ctx: Context, items: Iterable[Value]) -> list[Value]:
     ``expand`` without ``"vars"`` (variables are read, never expanded).
     ``RecursionError`` becomes ``TyllEvalError``.
     """
-    ...
+    try:
+        return [evaluate(ctx, x) for x in items]
+    except RecursionError:
+        raise TyllEvalError("recursion too deep") from None
 
 
 # ============================================================================
@@ -339,7 +412,19 @@ class Params:
         """
         # str -> (spec,); Number/Function -> error; iterable -> tuple(spec),
         # check each is str and unique; index = {n: i for i, n in enumerate(names)}.
-        ...
+        if isinstance(spec, str):
+            names: tuple[str, ...] = (spec,)
+        elif isinstance(spec, (Number, Function)) or not isinstance(spec, Iterable):
+            raise TyllEvalError(f"bad parameter list: {reprlib.repr(spec)}")
+        else:
+            names = tuple(spec)
+        for n in names:
+            if not isinstance(n, str):
+                raise TyllEvalError(f"parameter name is not a string: {reprlib.repr(n)}")
+        index = {n: i for i, n in enumerate(names)}
+        if len(index) != len(names):
+            raise TyllEvalError(f"duplicate parameter names: {names!r}")
+        return cls(names, index)
 
     def bind(self, args: Iterable[SExpr], value: Callable[[SExpr], Value]) -> list[Value]:
         """Map ``args`` onto the parameters; return ``value(arg)`` per parameter, in parameter order.
@@ -360,7 +445,34 @@ class Params:
           - out[slot] = value(expr);
         - any slot _UNSET -> TyllEvalError naming the missing parameters.
         """
-        ...
+        names, index = self.names, self.index
+        n = len(names)
+        out: list[Value] = [_UNSET] * n
+        pos = bound = 0
+        for arg in args:
+            # Named argument test: Sequence first (no allocation); another
+            # sized iterable of length 2 is materialized.
+            pair = None
+            if isinstance(arg, Sequence):
+                if not isinstance(arg, str) and len(arg) == 2:
+                    pair = arg
+            elif isinstance(arg, Sized) and isinstance(arg, Iterable) and len(arg) == 2:
+                pair = tuple(arg)
+            if pair is not None and isinstance(key := pair[0], str) and key in index:
+                slot, expr = index[key], pair[1]
+            else:
+                if pos >= n:
+                    raise TyllEvalError(f"too many arguments, expected {n}: {reprlib.repr(arg)}")
+                slot, expr = pos, arg
+                pos += 1
+            if out[slot] is not _UNSET:
+                raise TyllEvalError(f"parameter {names[slot]!r} bound twice")
+            out[slot] = value(expr)
+            bound += 1
+        if bound != n:
+            missing = [names[i] for i, v in enumerate(out) if v is _UNSET]
+            raise TyllEvalError(f"missing arguments: {' '.join(missing)}")
+        return out
 
 
 def _identity(x: SExpr) -> SExpr:
@@ -374,7 +486,10 @@ def _identity(x: SExpr) -> SExpr:
 
 def _quote(ctx: Context, args: Iterator[SExpr]) -> Value:
     """(quote x) -> x, unevaluated. Exactly one argument."""
-    ...
+    items = list(args)
+    if len(items) != 1:
+        raise TyllEvalError(f"quote takes one argument, got {len(items)}")
+    return items[0]
 
 
 _IF = Params.parse(("test", "then", "else"))
@@ -387,7 +502,8 @@ def _if(ctx: Context, args: Iterator[SExpr]) -> Value:
     """
     # test, then, else_ = _IF.bind(args, _identity)
     # return evaluate(ctx, then if _truthy(evaluate(ctx, test)) else else_)
-    ...
+    test, then, else_ = _IF.bind(args, _identity)
+    return evaluate(ctx, then if _truthy(evaluate(ctx, test)) else else_)
 
 
 def _cond(ctx: Context, args: Iterator[SExpr]) -> Value:
@@ -396,17 +512,33 @@ def _cond(ctx: Context, args: Iterator[SExpr]) -> Value:
     Dictionary form: {cond; (< x 0): neg, t: pos}. A clause that is not a
     2-tuple raises.
     """
-    ...
+    for clause in args:
+        if isinstance(clause, (str, Number)) or not isinstance(clause, Iterable):
+            raise TyllEvalError(f"cond clause is not a (test expr) pair: {reprlib.repr(clause)}")
+        c = tuple(clause)
+        if len(c) != 2:
+            raise TyllEvalError(f"cond clause is not a (test expr) pair: {reprlib.repr(clause)}")
+        if _truthy(evaluate(ctx, c[0])):
+            return evaluate(ctx, c[1])
+    return NIL
 
 
 def _and(ctx: Context, args: Iterator[SExpr]) -> Value:
     """(and x...) -> first falsy value or the last value; t when empty. Short-circuits."""
-    ...
+    result: Value = TRUE
+    for a in args:
+        result = evaluate(ctx, a)
+        if not _truthy(result):
+            return result
+    return result
 
 
 def _or(ctx: Context, args: Iterator[SExpr]) -> Value:
     """(or x...) -> first truthy value; nil when none. Short-circuits."""
-    ...
+    for a in args:
+        if _truthy(v := evaluate(ctx, a)):
+            return v
+    return NIL
 
 
 _LET = Params.parse(("vars", "do"))
@@ -423,7 +555,30 @@ def _let(ctx: Context, args: Iterator[SExpr]) -> Value:
     - values evaluated in ctx, in order, before any is bound (parallel let);
     - return evaluate(_scope(ctx, names, values), body).
     """
-    ...
+    spec, body = _LET.bind(args, _identity)
+    if isinstance(spec, (str, Number)) or not isinstance(spec, Iterable):
+        raise TyllEvalError(f"let bindings must be a tuple: {reprlib.repr(spec)}")
+
+    # Bindings: (name expr) or a bare name (nil, not evaluated).
+    names: list[str] = []
+    exprs: list[SExpr | None] = []
+    for b in spec:
+        if isinstance(b, str):
+            names.append(b)
+            exprs.append(None)
+            continue
+        pair = tuple(b) if not isinstance(b, Number) and isinstance(b, Iterable) else ()
+        if len(pair) != 2 or not isinstance(pair[0], str):
+            raise TyllEvalError(f"bad let binding: {reprlib.repr(b)}")
+        names.append(pair[0])
+        exprs.append(pair[1])
+    if len(set(names)) != len(names):
+        raise TyllEvalError(f"duplicate let names: {names!r}")
+    _check_not_function(ctx, names)
+
+    # Parallel let: every value is computed in ctx before any is bound.
+    values = [NIL if e is None else evaluate(ctx, e) for e in exprs]
+    return evaluate(_scope(ctx, names, values), body)
 
 
 _SETQ = Params.parse(("name", "value"))
@@ -440,12 +595,22 @@ def _setq(ctx: Context, args: Iterator[SExpr]) -> Value:
     - object.__setattr__(var, "value", value)  (in place, in its own scope);
     - return value.
     """
-    ...
+    name, expr = _SETQ.bind(args, _identity)
+    value = evaluate(ctx, expr)
+    var = ctx.expansion(name, (VARS,))
+    if type(var) is not _Variable:
+        raise TyllEvalError(f"setq of an unbound variable {reprlib.repr(name)} (use let)")
+    for c in CONSTANTS:
+        if var is c:
+            raise TyllEvalError(f"setq of the constant {reprlib.repr(name)}")
+    # Unusual pattern: _Variable is frozen; value is its one mutable field.
+    object.__setattr__(var, "value", value)
+    return value
 
 
 def _progn(ctx: Context, args: Iterator[SExpr]) -> Value:
     """(progn x...) -> evaluate_seq(ctx, args)."""
-    ...
+    return evaluate_seq(ctx, args)
 
 
 _LAMBDA = Params.parse(("args", "do"))
@@ -464,13 +629,21 @@ def _make_lambda(ctx: Context, name: SExpr, spec: SExpr, body: SExpr) -> Functio
       that child's function chain reaches ctx);
     - return _function(name, params, run).
     """
-    ...
+    params = Params.parse(spec)
+    names = params.names
+    _check_not_function(ctx, names)
+
+    def run(call_ctx: Context, values: list[Value]) -> Value:
+        return evaluate(_scope(ctx, names, values), body)
+
+    return _function(name, params, run)
 
 
 def _lambda(ctx: Context, args: Iterator[SExpr]) -> Value:
     """(lambda args do) -> an unregistered Function value. Named: {lambda; args: x, do: * x x}."""
     # spec, body = _LAMBDA.bind(args, _identity); return _make_lambda(ctx, "lambda", spec, body)
-    ...
+    spec, body = _LAMBDA.bind(args, _identity)
+    return _make_lambda(ctx, "lambda", spec, body)
 
 
 _DEFUN = Params.parse(("name", "args", "do"))
@@ -489,7 +662,13 @@ def _defun(ctx: Context, args: Iterator[SExpr]) -> Value:
 
     The body is one expression; use progn for several.
     """
-    ...
+    name, spec, body = _DEFUN.bind(args, _identity)
+    if name_key(name) in ctx.functions:
+        raise TyllEvalError(f"function {reprlib.repr(name)} already defined in this scope")
+    if type(ctx.expansion(name, (VARS,))) is _Variable:
+        raise TyllEvalError(f"function name {reprlib.repr(name)} is a visible variable")
+    ctx.functions += _make_lambda(ctx, name, spec, body)
+    return name
 
 
 _FUNCTION = Params.parse(("name",))
@@ -497,7 +676,11 @@ _FUNCTION = Params.parse(("name",))
 
 def _function_form(ctx: Context, args: Iterator[SExpr]) -> Value:
     """(function name) -> the visible Function named ``name``; none -> TyllEvalError."""
-    ...
+    (name,) = _FUNCTION.bind(args, _identity)
+    fn = ctx.function(name)
+    if fn is None:
+        raise TyllEvalError(f"no function named {reprlib.repr(name)}")
+    return fn
 
 
 def _funcall(ctx: Context, args: Iterator[SExpr]) -> Value:
@@ -510,7 +693,14 @@ def _funcall(ctx: Context, args: Iterator[SExpr]) -> Value:
       since the evaluator evaluates (or not) and binds them itself; named
       arguments therefore work too.
     """
-    ...
+    head = next(args, _UNSET)
+    if head is _UNSET:
+        raise TyllEvalError("funcall needs a function")
+    f = evaluate(ctx, head)
+    ev = f.evaluators.get(RUN) if isinstance(f, Function) else None
+    if ev is None:
+        raise TyllEvalError(f"funcall of a non-function: {reprlib.repr(f)}")
+    return ev(ctx, args)
 
 
 # ============================================================================
@@ -519,17 +709,32 @@ def _funcall(ctx: Context, args: Iterator[SExpr]) -> Value:
 
 def _add(values: list[Value]) -> Value:
     """(+ x...) -> sum; 0 when empty. Suffix: _same_suffix."""
-    ...
+    if not values:
+        return Integer(0, 10, 0)
+    total = sum(_num(v) for v in values)
+    return _number(total, _same_suffix(values))
 
 
 def _sub(values: list[Value]) -> Value:
     """(- x) -> -x; (- x y...) -> x - y - ...; at least one argument. Suffix: _same_suffix."""
-    ...
+    if not values:
+        raise TyllEvalError("- needs at least one argument")
+    nums = [_num(v) for v in values]
+    suffix = _same_suffix(values)
+    if len(nums) == 1:
+        return _number(-nums[0], suffix)
+    result = nums[0]
+    for x in nums[1:]:
+        result -= x
+    return _number(result, suffix)
 
 
 def _mul(values: list[Value]) -> Value:
     """(* x...) -> product; 1 when empty. Suffix: _mul_suffix."""
-    ...
+    result: int | float = 1
+    for v in values:
+        result *= _num(v)
+    return _number(result, _mul_suffix(values))
 
 
 def _div(values: list[Value]) -> Value:
@@ -539,7 +744,19 @@ def _div(values: list[Value]) -> Value:
     Division by zero -> TyllEvalError. Suffix: _div_suffix(cancel=True) per
     step, left to right (6m / 2 / 3 = 1m; 6m / 2m / 3 = 1).
     """
-    ...
+    if len(values) < 2:
+        raise TyllEvalError("/ needs at least two arguments")
+    x = values[0]
+    a = _num(x)
+    for y in values[1:]:
+        b = _num(y)
+        if not b:
+            raise TyllEvalError("division by zero")
+        suffix = _div_suffix(x, y, cancel=True)
+        # int / int is correctly rounded; // keeps exact quotients Integer.
+        a = a // b if isinstance(a, int) and isinstance(b, int) and not a % b else a / b
+        x = _number(a, suffix)
+    return x
 
 
 def _mod(x: Value, y: Value) -> Value:
@@ -547,7 +764,10 @@ def _mod(x: Value, y: Value) -> Value:
 
     Suffix: _div_suffix(cancel=False).
     """
-    ...
+    a, b = _num(x), _num(y)
+    if not b:
+        raise TyllEvalError("mod by zero")
+    return _number(a % b, _div_suffix(x, y, cancel=False))
 
 
 def _compare(op: Callable[[object, object], bool]) -> Callable[[list[Value]], Value]:
@@ -555,7 +775,16 @@ def _compare(op: Callable[[object, object], bool]) -> Callable[[list[Value]], Va
 
     Suffix: _same_suffix, so (< 1kg 2m) and (= 1kg 1) raise.
     """
-    ...
+    def compare(values: list[Value]) -> Value:
+        if not values:
+            raise TyllEvalError("comparison needs at least one argument")
+        nums = [_num(v) for v in values]
+        _same_suffix(values)
+        for i in range(1, len(nums)):
+            if not op(nums[i - 1], nums[i]):
+                return NIL
+        return TRUE
+    return compare
 
 
 def _equal(x: Value, y: Value) -> Value:
@@ -570,27 +799,61 @@ def _equal(x: Value, y: Value) -> Value:
     Iterative pairwise walk (not name_key: it can't hold Function values,
     and input may be deep).
     """
-    ...
+    # Kinds: 0 atom, 1 tuple, 2 Function; anything else raises.
+    def kind(v: Value) -> int:
+        if isinstance(v, (str, Number)):
+            return 0
+        if isinstance(v, Function):
+            return 2
+        if isinstance(v, Iterable):
+            return 1
+        raise TyllEvalError(f"equal of a non-S-expression: {reprlib.repr(v)}")
+
+    stack = [(x, y)]
+    while stack:
+        a, b = stack.pop()
+        if a is b:
+            continue
+        k = kind(a)
+        if k != kind(b) or k == 2:
+            return NIL
+        if k == 0:
+            if a != b:
+                return NIL
+            continue
+        ta, tb = tuple(a), tuple(b)
+        if len(ta) != len(tb):
+            return NIL
+        stack.extend(zip(ta, tb))
+    return TRUE
 
 
 def _cons(head: Value, tail: Value) -> Value:
     """(cons x (a b)) -> (x a b); a tail that is not a tuple raises (no dotted pairs)."""
-    ...
+    if isinstance(tail, (str, Number)) or not isinstance(tail, Iterable):
+        raise TyllEvalError(f"cons tail is not a tuple: {reprlib.repr(tail)}")
+    return (head, *tail)
 
 
 def _car(x: Value) -> Value:
     """(car (a b)) -> a; (car nil) -> nil; an atom or Function raises."""
-    ...
+    if isinstance(x, (str, Number)) or not isinstance(x, Iterable):
+        raise TyllEvalError(f"car of a non-tuple: {reprlib.repr(x)}")
+    for v in x:
+        return v
+    return NIL
 
 
 def _cdr(x: Value) -> Value:
     """(cdr (a b)) -> (b); (cdr nil) -> nil; an atom or Function raises."""
-    ...
+    if isinstance(x, (str, Number)) or not isinstance(x, Iterable):
+        raise TyllEvalError(f"cdr of a non-tuple: {reprlib.repr(x)}")
+    return tuple(x)[1:]
 
 
 def _atom(x: Value) -> Value:
     """(atom x) -> t unless x is a non-empty tuple (CL: nil and functions are atoms)."""
-    ...
+    return _bool(isinstance(x, (str, Number)) or not isinstance(x, Iterable) or is_nil(x))
 
 
 # ============================================================================

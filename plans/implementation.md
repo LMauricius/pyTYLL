@@ -18,6 +18,7 @@ Fixes:
 - [Issue] Tests describe the previous API
 
 ## [Task] Commit 2: implement SimpleRuntime
+    done: true
 
 Fill every `...` body in `src/tyll/simple_runtime.py` following its flow comments.
 Don't fill the `sexpr.py` stubs: arithmetic, comparisons and truth tests stay broken until they exist.
@@ -26,6 +27,7 @@ Blocked by:
 - [Task] Commit 1: implement Context
 
 ## [Task] Commit 3: test SimpleRuntime
+    done: true
 
 Write `tests/test_simple_runtime.py`, update the known issues and the status line of `CLAUDE.md`.
 
