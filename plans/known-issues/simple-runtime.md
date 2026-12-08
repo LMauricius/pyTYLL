@@ -167,3 +167,13 @@ Processors and printers receiving `evaluate_all` results must accept them.
 `evaluate` reads a tuple's head through an iterator.
 A generator passed as an expression is consumed, and it can't be returned unchanged when it is not a call.
 Parsed input always consists of re-iterable tuples.
+
+## [Issue] Nested defun vanishes with its scope
+    kind: bug
+    severity: medium
+    done: false
+
+`defun` registers the function in the context it runs in.
+Inside a function body that is the call scope, which is dropped on return.
+After `(defun g () (defun h () 1))` and `(g)`, the call `(h)` silently evaluates to the unevaluated tuple `(h)`.
+Common Lisp's `defun` always defines a global function; `plans/26-12-8-review/runtime.md` proposes the same.
