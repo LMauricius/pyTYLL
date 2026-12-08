@@ -130,7 +130,9 @@ def _keys(items: Iterable[str]) -> tuple[str, ...]:
     is a ``TypeError``.
     """
     # isinstance(items, str) -> TypeError; else tuple(items).
-    ...
+    if isinstance(items, str):
+        raise TypeError(f"expected an iterable of names, got the str {items!r}")
+    return tuple(items)
 
 
 def _split(item: object) -> tuple[Hashable, Iterator[SExpr]] | None:
@@ -168,7 +170,9 @@ def _match(item: object) -> tuple[Hashable, Iterator[SExpr]] | None:
     keep using ``_split``, so a bare atom is never a call.
     """
     # str/Number -> (item, _NO_ARGS) (an atom is its own key); else _split(item).
-    ...
+    if isinstance(item, (str, Number)):
+        return item, _NO_ARGS
+    return _split(item)
 
 
 # ============================================================================
@@ -238,12 +242,18 @@ class NameSet(set[Hashable]):
 
     def __init__(self, entries: Iterable[object] = ()) -> None:
         # super().__init__(); self.predicates = (); self.add(*entries)
-        ...
+        super().__init__()
+        self.predicates: tuple[Predicate, ...] = ()
+        self.add(*entries)
 
     def add(self, *entries: object) -> None:
         # callable(e) -> self.predicates += (e,); else super().add(_strict_key(e)).
         # Names are never callable (str, Number, iterables), so the split is exact.
-        ...
+        for e in entries:
+            if callable(e):
+                self.predicates += (e,)
+            else:
+                super().add(_strict_key(e))
 
     def __iadd__(self, entry: object) -> NameSet:
         self.add(entry)
@@ -263,7 +273,15 @@ class FrozenNameSet(frozenset[Hashable]):
         # Split entries like NameSet.add: names -> frozenset.__new__(cls, keys),
         # callables -> self.predicates (a slot assigned once, right here;
         # frozenset immutability covers the names only).
-        ...
+        keys, predicates = [], []
+        for e in entries:
+            if callable(e):
+                predicates.append(e)
+            else:
+                keys.append(_strict_key(e))
+        self = frozenset.__new__(cls, keys)
+        self.predicates = tuple(predicates)
+        return self
 
 
 class Lists(dict[str, V]):
@@ -278,11 +296,13 @@ class Lists(dict[str, V]):
 
     def __init__(self, factory: Callable[[], V]) -> None:
         # super().__init__(); self._factory = factory
-        ...
+        super().__init__()
+        self._factory = factory
 
     def __missing__(self, name: str) -> V:
         # self[name] = value = self._factory(); return value
-        ...
+        self[name] = value = self._factory()
+        return value
 
 
 # ============================================================================
@@ -336,7 +356,13 @@ class Context:
         #   None -> Lists(NameSet);
         # block_functions: given -> as is; None -> NameSet();
         # data: a fresh dict when None, never a shared default.
-        ...
+        self._parent = parent
+        self.expansions: Lists[Registry[Expansion]] = Lists(Registry)
+        self.functions: Registry[Function] = Registry()
+        self.block_expansions = Lists(NameSet) if block_expansions is None else block_expansions
+        self.block_functions = NameSet() if block_functions is None else block_functions
+        self.data = {} if data is None else data
+        self.max_expansion_depth = max_expansion_depth
 
     @property
     def parent(self) -> Context | None:
@@ -354,16 +380,22 @@ class Context:
         when None; given ones are stored as is), and inherits
         ``max_expansion_depth``.
         """
-        ...
+        return Context(
+            parent=self, data=data, block_expansions=block_expansions,
+            block_functions=block_functions, max_expansion_depth=self.max_expansion_depth,
+        )
 
     def find_context(self, predicate: Callable[[Context], bool]) -> Context | None:
         """The first of ``self``, ``parent``, ... that ``predicate`` accepts, or None."""
-        ...
+        ctx = self
+        while ctx is not None and not predicate(ctx):
+            ctx = ctx._parent
+        return ctx
 
     def find_parent(self, predicate: Callable[[Context], bool]) -> Context | None:
         """``find_context`` starting at the parent."""
         # self._parent and self._parent.find_context(predicate)
-        ...
+        return self._parent and self._parent.find_context(predicate)
 
     # ------------------------------------------------------------------------
     # Lookup
@@ -373,12 +405,28 @@ class Context:
         """The visible expansion for ``name`` in the first list (priority order) that has one."""
         # key = name_key(name); for each list: found = self._lookup_expansion(key, list)
         # -> return the first non-None.
-        ...
+        key = name_key(name)
+        for list_name in _keys(lists):
+            if (found := self._lookup_expansion(key, list_name)) is not None:
+                return found
+        return None
 
     def function(self, name: object) -> Function | None:
         """The visible function for ``name``, or None."""
         # Same walk as _lookup_expansion over functions/block_functions.
-        ...
+        key = name_key(name)
+        ctx = self
+        while ctx is not None:
+            blk = ctx.block_functions
+            if key in blk:
+                return None
+            for p in blk.predicates:
+                if p(key):
+                    return None
+            if (found := ctx.functions.get(key)) is not None:
+                return found
+            ctx = ctx._parent
+        return None
 
     def _lookup_expansion(self, key: Hashable, name: str) -> Expansion | None:
         # Hot path (every atom and call head of a runtime): one direct loop,
@@ -392,7 +440,20 @@ class Context:
         #   ctx = ctx._parent
         # return None
         # _NOT_A_NAME is a valid miss key: never registered, so it never matches.
-        ...
+        ctx = self
+        while ctx is not None:
+            blk = ctx.block_expansions.get(name)
+            if blk is not None:
+                if key in blk:
+                    return None
+                for p in blk.predicates:
+                    if p(key):
+                        return None
+            reg = ctx.expansions.get(name)
+            if reg is not None and (found := reg.get(key)) is not None:
+                return found
+            ctx = ctx._parent
+        return None
 
     # ------------------------------------------------------------------------
     # Pipeline
@@ -411,7 +472,30 @@ class Context:
           - hook given: yield from exp.hook(self, exp.expand(self, args));
         - otherwise yield item.
         """
-        ...
+        names = _keys(lists)
+        limit = self.max_expansion_depth
+        stack: list[Iterator[Any]] = [iter(items)]
+        while stack:
+            for item in stack[-1]:
+                m = _match(item)
+                exp = None
+                if m is not None:
+                    key, args = m
+                    for list_name in names:
+                        if (exp := self._lookup_expansion(key, list_name)) is not None:
+                            break
+                if exp is None:
+                    yield item
+                elif exp.hook is None:
+                    # stack[0] is the input, so len(stack) - 1 expansions are open.
+                    if len(stack) > limit:
+                        raise TyllEvalError(f"expansions nested deeper than {limit}: {reprlib.repr(item)}")
+                    stack.append(iter(exp.expand(self, args)))
+                    break  # continue with the new top iterator
+                else:
+                    yield from exp.hook(self, exp.expand(self, args))
+            else:
+                stack.pop()
 
     def run(
         self,
@@ -433,4 +517,21 @@ class Context:
         - processor given -> return processor(self, items); else return called.
         Evaluator errors propagate unchanged.
         """
-        ...
+        lists = _keys(expand)
+        keys = _keys(evaluators)
+        items = list(self.expand(input, lists))
+        called = False
+        for item in items:
+            split = _split(item)
+            if split is None:
+                continue
+            fn = self.function(split[0])
+            if fn is None:
+                continue
+            evs = fn.evaluators
+            for k in keys:
+                if (ev := evs.get(k)) is not None:
+                    ev(self, split[1])
+                    called = True
+                    break
+        return processor(self, items) if processor is not None else called

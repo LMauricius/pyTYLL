@@ -6,10 +6,10 @@ Open limitations and pending work in `tyll.Context` after the move to named expa
 ## [Issue] Tests describe the previous API
     kind: blocker
     severity: high
-    done: false
+    done: true
 
-`tests/test_context.py` still uses two parents, `None` evaluator keys, a single expansion registry and blocks that spare the context's own definitions.
-It needs rewriting together with the implementation of the new API, and the changed methods are still stubs.
+`tests/test_context.py` used two parents, `None` evaluator keys, a single expansion registry and blocks that spare the context's own definitions.
+It was rewritten together with the implementation of the new API.
 
 ## [Issue] Bare atoms now expand
     kind: design

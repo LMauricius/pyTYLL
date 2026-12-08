@@ -5,6 +5,7 @@ The API is frozen: implement the flow comments, don't redesign.
 Read `plans/notes.md` before starting any of them.
 
 ## [Task] Commit 1: implement Context
+    done: true
 
 Fill every `...` body in `src/tyll/context.py` following its flow comments, and rewrite `tests/test_context.py` for the new API.
 
