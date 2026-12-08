@@ -30,7 +30,8 @@ class TyllSyntaxError(TyllError, ValueError):
 
 
 class TyllEvalError(TyllError):
-    """An evaluation failure raised by the library itself (not by user evaluators).
+    """An evaluation failure raised by the library itself.
 
-    Currently: expansions nested deeper than ``Context.max_expansion_depth``.
+    Raised by ``Context`` (expansions nested deeper than
+    ``Context.max_expansion_depth``) and by ``simple_runtime`` built-ins.
     """
