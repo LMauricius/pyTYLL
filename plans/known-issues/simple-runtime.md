@@ -1,0 +1,168 @@
+# [Topic] SimpleRuntime known issues
+    area: simple_runtime.py
+
+Open limitations, design gaps and costs of `tyll.simple_runtime`.
+Each issue states its effect and, where one exists, the intended direction.
+
+## [Issue] Arithmetic depends on unimplemented number values
+    kind: blocker
+    severity: high
+    done: false
+
+`_num` reads `Number.value`, and `_truthy` calls `is_nil`.
+Both are still stubs in `sexpr.py`, so arithmetic, comparisons and truth tests return wrong results until the data model is implemented.
+Tests for these built-ins can't pass before then.
+
+## [Issue] Compound units are not supported
+    kind: limitation
+    severity: low
+    done: false
+
+Number suffixes act as opaque units.
+`+`, `-` and comparisons need equal suffixes, `*` accepts at most one suffixed operand, and `/` keeps the dividend's unit or cancels equal ones.
+Results that would need a compound unit raise instead: `(* 2m 3m)`, `(/ 1 2s)` and `(/ 6m 2s)`.
+Units are never converted either, so `(+ 1km 1m)` raises like any other mismatch.
+
+## [Issue] No optional or rest parameters
+    kind: limitation
+    severity: medium
+    done: false
+
+`Params` knows only required names.
+As a result:
+
+- `if` requires its `else` branch (CL allows `(if test then)`); use `cond` for a one-sided test.
+- User functions can't be variadic (CL `&optional`, `&rest`).
+- `defun`, `lambda` and `let` take exactly one body expression. Several forms need an explicit `progn`, while CL wraps them implicitly.
+- `setq` assigns one pair, not `(setq a 1 b 2)`.
+
+## [Issue] Named arguments capture positional calls
+    kind: design
+    severity: medium
+    done: false
+
+An argument is named when it is a 2-tuple whose head is a parameter name.
+Because the runtime is a Lisp-2, a parameter may share its name with a function.
+Then a positional call expression is read as a named argument:
+
+```tyll
+(defun f (list) (car list))
+(f (list 1))   # binds list = 1, not list = (1)
+```
+
+The same happens with any one-argument call whose function is named like a parameter.
+The risk is accepted for now.
+
+A possible fix is an explicit marker for named arguments: `{f; arg list: (list 1)}` reads as `(f ((arg list) (list 1)))`.
+A pair whose key is `(arg <name>)` would always be named, so it never collides with a call.
+Plain pairs could stay as a shorthand, or become positional once the marker exists.
+
+## [Issue] Name checks run at definition time only
+    kind: limitation
+    severity: low
+    done: false
+
+`lambda`, `defun` and `let` reject variable names that are visible functions, and `defun` rejects names of visible variables.
+The checks run once per definition, never per call, to keep calls fast. Consequently:
+
+- A function defined after a `lambda` is not checked against that lambda's parameters.
+- Functions and expansions registered from Python skip the checks entirely.
+
+Since variables are looked up only for atoms and functions only for call heads, a clash never changes what runs; the checks only prevent confusing code.
+
+## [Issue] Unevaluable expressions pass silently
+    kind: design
+    severity: medium
+    done: false
+
+An unbound name, a tuple without a function, nil and foreign items evaluate to themselves.
+This keeps `evaluate` total, but a typo in a variable name is not reported; the processor has to detect such leftovers.
+A tuple like `(x 1)`, where `x` is a variable and no function `x` exists, also comes back unevaluated, arguments included.
+
+## [Issue] Variables raise when expanded by hand
+    kind: limitation
+    severity: low
+    done: false
+
+Variables are expansions in the `"vars"` list, but `evaluate` reads their value directly.
+Their shared expander raises when `"vars"` is passed to `ctx.run` or `ctx.expand` yourself.
+Top-level code must run with the default `expand=("global",)`.
+
+## [Issue] Special forms can be called through funcall
+    kind: design
+    severity: low
+    done: false
+
+`(function quote)` returns the `quote` built-in, and `funcall` calls it with unevaluated arguments.
+CL rejects special operators as function values. pyTYLL can't tell special and strict built-ins apart yet, because both are plain `Function` objects.
+
+## [Issue] Recursion is bounded by the Python stack
+    kind: limitation
+    severity: medium
+    done: false
+
+Evaluation recurses through Python: one TYLL call costs several Python frames (`evaluate`, the evaluator, `Params.bind`, the argument evaluation).
+Deep TYLL recursion raises `RecursionError` well before Python's default limit of 1000 TYLL calls.
+`evaluate_all` turns it into `TyllEvalError`; calling `evaluate` directly does not.
+There is no tail-call elimination.
+
+## [Issue] Each scope allocates its registries
+    kind: performance
+    severity: low
+    done: false
+
+Every `let` and every call creates a child `Context`.
+Block containers are shared, but each scope still allocates its expansion lists, a function registry and a `data` dict, although most scopes only ever hold their `"vars"` registry.
+Lazily created containers would remove the rest, at the cost of an extra test in every lookup.
+
+## [Issue] Block predicate runs on every scope level
+    kind: performance
+    severity: low
+    done: false
+
+Every runtime scope blocks numbers with a predicate.
+A number stops at the leaf, but a name lookup that climbs the chain calls the predicate once per level and list.
+The predicate is a C-level callable (`Number.__instancecheck__`), so each call is cheap; the cost grows with lexical nesting, not with call depth.
+
+## [Issue] Lookup cost per evaluated node
+    kind: performance
+    severity: low
+    done: false
+
+A call node walks the chain twice (the macro check in `"global"`, then the function).
+An unbound atom also walks it twice (`"vars"`, then `"global"`).
+Chains follow lexical nesting, so they are short; no cache exists, because a later `defun` in a parent would have to invalidate it.
+
+## [Issue] Computed numbers differ structurally from written ones
+    kind: design
+    severity: low
+    done: false
+
+Results are built exactly: integers in base 10, floats as `Real(n, 2, -k)`.
+`equal` compares numbers structurally, including the class, so `(equal (/ 1 2) 0.5)` is nil while `(= (/ 1 2) 0.5)` is `t`.
+CL `eq` (identity) is deliberately missing, because the identity of atoms depends on whether the parser reuses objects.
+
+## [Issue] The constant t can be shadowed
+    kind: limitation
+    severity: low
+    done: false
+
+`setq` refuses the shared `CONSTANTS`, but `let` and parameters may still bind a variable named `t`.
+CL forbids binding constants.
+
+## [Issue] Function values reach the processor
+    kind: design
+    severity: low
+    done: false
+
+`lambda` and `function` return `Function` objects, which are not S-expressions.
+Processors and printers receiving `evaluate_all` results must accept them.
+
+## [Issue] One-shot iterables are consumed
+    kind: limitation
+    severity: low
+    done: false
+
+`evaluate` reads a tuple's head through an iterator.
+A generator passed as an expression is consumed, and it can't be returned unchanged when it is not a call.
+Parsed input always consists of re-iterable tuples.
