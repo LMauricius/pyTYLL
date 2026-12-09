@@ -60,3 +60,19 @@ A binding in the first list anywhere up the chain hides a nearer definition in a
 
 `FrozenNameSet` freezes its names, but `predicates` is an ordinary slot.
 Reassigning it would change the blocks of every context sharing the set.
+
+## [Issue] Depth limit changes do not reach existing children
+    kind: design
+    severity: low
+    done: false
+
+`child()` copies `max_expansion_depth` into the new context.
+Assigning a new limit to a parent afterwards leaves every existing child with the old value, although definitions and blocks are always read through the chain.
+
+## [Issue] Function objects are unhashable
+    kind: limitation
+    severity: low
+    done: false
+
+`Function` is a frozen dataclass with a `dict` field, so `hash(fn)` raises `TypeError: unhashable type: 'dict'`.
+Function values therefore can't be set members or dictionary keys, and their generated `__eq__` compares the evaluator mappings instead of identity.

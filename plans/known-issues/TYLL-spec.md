@@ -58,3 +58,12 @@ pyTYLL applies the prefix rule, so `0x.8` is a simple string.
 
 The spec names only `0x`, `0b` and `0o`.
 pyTYLL treats `0X10` as the number 0 with the suffix `X10`.
+
+## [Issue] Byte order mark
+    kind: design
+    severity: low
+    done: false
+
+The spec doesn't mention a leading U+FEFF.
+Its category is Cf, so pyTYLL rejects it as a forbidden character (rule 11.9), also at the start of a document.
+Callers that read files written with a byte order mark decode them with `utf-8-sig`.

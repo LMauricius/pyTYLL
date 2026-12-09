@@ -177,3 +177,37 @@ Parsed input always consists of re-iterable tuples.
 Inside a function body that is the call scope, which is dropped on return.
 After `(defun g () (defun h () 1))` and `(g)`, the call `(h)` silently evaluates to the unevaluated tuple `(h)`.
 Common Lisp's `defun` always defines a global function; `plans/26-12-8-review/runtime.md` proposes the same.
+
+## [Issue] Built-in parameters capture user functions
+    kind: bug
+    severity: medium
+    done: false
+
+Named arguments are detected by shape for the built-ins too.
+Their parameter names are `test`, `then`, `else`, `vars`, `do`, `name`, `value` and `args` (special forms), and `x`, `y`, `head` and `tail` (strict built-ins).
+A one-argument call of a user function with such a name, written in that parameter's form, is read as a named argument and the function is never called.
+
+```tyll
+(defun value (v) (* v 10))
+(setq x (value 1))     # assigns 1 instead of 10
+(defun do (n) (* n 2))
+(defun f (n) (do n))   # (f 4) gives 4 instead of 8
+(defun test (a) nil)
+(if (test 1) yes no)   # raises "parameter 'test' bound twice"
+(defun x (a) (list a a))
+(car (x 1))            # raises "car of a non-tuple"
+```
+
+The first two cases give a wrong result without any error.
+This is a case of `Named arguments capture positional calls` that the definition-time name checks don't cover.
+`plans/26-12-8-review/runtime.md` proposes two interim steps (`Built-in parameter names act as reserved words`).
+
+## [Issue] A single-call document is evaluated element by element
+    kind: design
+    severity: medium
+    done: false
+
+`parse` returns the one expression of a document, while `evaluate_all` and `Context.run` iterate over a sequence of forms.
+Passing the parsed document `(+ 1 2)` evaluates the atoms `+`, `1` and `2` separately and returns them, with no error.
+Only a document whose top level is a tuple of forms, such as `[(+ 1 2)]`, runs as a program.
+`plans/26-12-8-review/runtime.md` proposes an entry point that takes one expression (`The entry point takes a sequence of forms`).

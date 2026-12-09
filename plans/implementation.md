@@ -1,4 +1,5 @@
 # [Task] Implement Context and SimpleRuntime
+    done: true
 
 Fill the approved skeletons of `context.py` and `simple_runtime.py` in three commits, one chat each.
 The API is frozen: implement the flow comments, don't redesign.
