@@ -63,16 +63,12 @@ Predicate: TypeAlias = "Callable[[Hashable], bool]"
 # Utilities
 # ============================================================================
 
-def _keys(items: Iterable[str]) -> tuple[str, ...]:
-    """Materialize ``run``'s ``expand``/``evaluators`` arguments.
+def _keys(items: str | tuple[str, ...]) -> tuple[str, ...]:
+    """Wrap a lone list name, like ``isinstance`` takes one type or a tuple.
 
-    Why: a bare ``str`` would silently iterate as one-character keys, so it
-    is a ``TypeError``.
+    Why: a bare ``str`` would otherwise iterate as one-character names.
     """
-    # isinstance(items, str) -> TypeError; else tuple(items).
-    if isinstance(items, str):
-        raise TypeError(f"expected an iterable of names, got the str {items!r}")
-    return tuple(items)
+    return (items,) if isinstance(items, str) else items
 
 
 def _split(item: object) -> tuple[Hashable, Iterator[SExpr]] | None:
@@ -306,7 +302,7 @@ class Context:
     # Lookup
     # ------------------------------------------------------------------------
 
-    def expansion(self, name: object, lists: Iterable[str] = ("global",)) -> Expansion | None:
+    def expansion(self, name: object, lists: str | tuple[str, ...] = "global") -> Expansion | None:
         """The visible expansion for ``name`` in the first list (priority order) that has one."""
         # for each list: found = self._lookup_expansion(name, list) -> return the first non-None.
         for list_name in _keys(lists):
@@ -366,7 +362,7 @@ class Context:
     # Pipeline
     # ------------------------------------------------------------------------
 
-    def expand(self, items: Iterable[I], lists: Iterable[str] = ("global",)) -> Iterator[I | Any]:
+    def expand(self, items: Iterable[I], lists: str | tuple[str, ...] = "global") -> Iterator[I | Any]:
         """Lazily expand the top level of ``items`` with the given lists.
 
         Flow, with names = _keys(lists) (once) and stack = [iter(items)] (an
@@ -407,8 +403,8 @@ class Context:
     def run(
         self,
         input: Iterable[I],
-        expand: Iterable[str] = ("global",),
-        evaluators: Iterable[str] = ("run",),
+        expand: str | tuple[str, ...] = "global",
+        evaluators: str | tuple[str, ...] = "run",
         processor: Processor[Any, R] | None = None,
     ) -> R | bool:
         """Expand ``input``, call function evaluators, then process.

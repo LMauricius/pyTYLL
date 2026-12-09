@@ -161,16 +161,11 @@ def test_expansion_list_priority():
     assert "c" not in leaf.expansions  # lookups never create lists
 
 
-def test_bare_str_lists_rejected():
+def test_bare_str_list_names():
     ctx = Context()
-    with pytest.raises(TypeError):
-        ctx.expansion("x", "global")
-    with pytest.raises(TypeError):
-        list(ctx.expand([], "global"))
-    with pytest.raises(TypeError):
-        ctx.run([], expand="global")
-    with pytest.raises(TypeError):
-        ctx.run([], evaluators="run")
+    ctx.expansions["a"] += (e := Expansion("x", const(1)))
+    assert ctx.expansion("x", "a") is e
+    assert list(ctx.expand(["x"], "a")) == [1]
 
 
 # ============================================================================
