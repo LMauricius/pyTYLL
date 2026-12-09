@@ -1,14 +1,14 @@
 """A small Lisp-2 runtime built on ``Context``.
 
-Every built-in is a ``Function`` whose ``"run"`` evaluator (key ``RUN``)
-computes the call and returns its result. Module-level lists of (name, definition) pairs group them:
+Every built-in is a callable ``(ctx, form)`` in the ``"run"`` list (``RUN``)
+that computes the call and returns its result. Module-level lists of (name, definition) pairs group them:
 
-    ctx.functions.update(BUILTINS)
-    ctx.expansions[VARS].update(CONSTANTS)
+    ctx.lists[RUN].update(BUILTINS)
+    ctx.lists[VARS].update(CONSTANTS)
     ctx.run(items, evaluators=(), processor=evaluate_all)  # -> list of values
 
-Values are S-expressions plus ``Function`` objects (from ``lambda`` and
-``function``).
+Values are S-expressions plus function values, the definitions themselves
+(from ``lambda`` and ``function``).
 
 Evaluation rules (``evaluate``):
 
@@ -50,13 +50,13 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from math import isfinite
 from types import MappingProxyType
-from typing import TypeAlias
+from typing import Any, NoReturn, TypeAlias
 
-from .context import Context, Evaluator, Expansion, FrozenNameSet, Function
+from .context import Context, FrozenNameSet
 from .errors import TyllEvalError
 from .sexpr import NIL, Number, SExpr
 
-RUN = "run"        # evaluator key of every function defined here
+RUN = "run"        # list holding the functions
 VARS = "vars"      # expansion list holding the variables
 GLOBAL = "global"  # expansion list holding the macros (Context's default list)
 TRUE = "t"         # the canonical true value, bound by CONSTANTS
@@ -65,42 +65,29 @@ TRUE = "t"         # the canonical true value, bound by CONSTANTS
 _ATOMS = (VARS, GLOBAL)
 _MACROS = (GLOBAL,)
 
-Value: TypeAlias = "SExpr | Function"
 Form: TypeAlias = "tuple[SExpr, ...]"  # a call, head included
+Function: TypeAlias = "Callable[[Context, Form], Any]"
+Value: TypeAlias = "SExpr | Function"
 
 # ============================================================================
 # Utilities
 # ============================================================================
 
-def _variable_expand(ctx: Context, form: SExpr) -> Iterable[Value]:
-    """The shared expander of every variable; always raises.
+class _Variable:
+    """A variable: a definition in ``"vars"`` carrying its value; ``setq`` assigns ``value``.
 
-    Why: ``evaluate`` reads ``_Variable.value`` directly and never expands
-    variables. A variable reaches ``Context.expand`` only when ``"vars"`` is
-    passed to ``ctx.run``/``ctx.expand`` by hand, which is a usage error.
-    One shared function means a variable allocates no closure (and no
-    self-referencing bound method, which would make every binding a GC cycle).
-    """
-    # raise TyllEvalError("variables are read by simple_runtime.evaluate, not expanded")
-    raise TyllEvalError("variables are read by simple_runtime.evaluate, not expanded")
-
-
-@dataclass(frozen=True, slots=True)
-class _Variable(Expansion):
-    """A variable: an expansion in ``"vars"`` carrying its value.
-
-    ``value`` is the only mutable field: ``setq`` assigns it with
-    ``object.__setattr__`` (bypassing ``frozen``), so the registry entry
-    never changes. Never hash or compare variables (the generated
-    ``__hash__``/``__eq__`` include ``value``).
+    Calling it always raises: ``evaluate`` reads ``value`` directly and never
+    expands variables. A variable reaches ``Context.expand`` only when
+    ``"vars"`` is passed to ``ctx.run``/``ctx.expand`` by hand, a usage error.
     """
 
-    value: Value = NIL
+    __slots__ = ("value",)
 
+    def __init__(self, value: Value) -> None:
+        self.value = value
 
-def _variable(value: Value) -> _Variable:
-    """Why: one place that fills the fixed field (shared expander)."""
-    return _Variable(_variable_expand, value)
+    def __call__(self, ctx: Context, form: SExpr) -> NoReturn:
+        raise TyllEvalError("variables are read by simple_runtime.evaluate, not expanded")
 
 
 # Numbers never name variables, macros or functions in this runtime. A block
@@ -110,9 +97,9 @@ def _variable(value: Value) -> _Variable:
 _BLOCK = FrozenNameSet((Number.__instancecheck__,))
 
 # Block lists shared by every scope this module creates. Read-only (a
-# MappingProxyType has no __missing__, so `scope.block_expansions["x"]`
+# MappingProxyType has no __missing__, so `scope.blocks["x"]`
 # raises KeyError instead of mutating the shared dict); _BLOCK is frozen.
-_SCOPE_BLOCKS = MappingProxyType({VARS: _BLOCK, GLOBAL: _BLOCK})
+_SCOPE_BLOCKS = MappingProxyType({VARS: _BLOCK, GLOBAL: _BLOCK, RUN: _BLOCK})
 
 
 def _scope(parent: Context, names: Iterable[str], values: Iterable[Value]) -> Context:
@@ -122,16 +109,15 @@ def _scope(parent: Context, names: Iterable[str], values: Iterable[Value]) -> Co
     Names were checked when the binding form was defined (``Params.parse``
     callers), so this is the hot path and checks nothing.
     """
-    # scope = parent.child(block_expansions=_SCOPE_BLOCKS, block_functions=_BLOCK)
+    # scope = parent.child(blocks=_SCOPE_BLOCKS)
     #   (shared, so a scope allocates no block containers)
-    # reg = scope.expansions[VARS]
-    # for n, v in zip(names, values): reg[n] = _variable(v)
-    #   (direct dict store: a str is its own key, no _strict_key)
+    # reg = scope.lists[VARS]
+    # for n, v in zip(names, values): reg[n] = _Variable(v)
     # return scope
-    scope = parent.child(block_expansions=_SCOPE_BLOCKS, block_functions=_BLOCK)
-    reg = scope.expansions[VARS]
+    scope = parent.child(blocks=_SCOPE_BLOCKS)
+    reg = scope.lists[VARS]
     for n, v in zip(names, values):
-        reg[n] = _variable(v)
+        reg[n] = _Variable(v)
     return scope
 
 
@@ -142,9 +128,9 @@ def _check_not_function(ctx: Context, names: Iterable[str]) -> None:
     read; the check runs once per definition (lambda, defun, let), never per
     call.
     """
-    # for n in names: ctx.function(n) is not None -> TyllEvalError
+    # for n in names: ctx.lookup(n, RUN) is not None -> TyllEvalError
     for n in names:
-        if ctx.function(n) is not None:
+        if ctx.lookup(n, RUN) is not None:
             raise TyllEvalError(f"variable name {n!r} is a visible function")
 
 
@@ -241,14 +227,6 @@ def _bool(b: bool) -> SExpr:
     return TRUE if b else NIL
 
 
-def _special(name: str, ev: Evaluator) -> tuple[str, Function]:
-    """A built-in entry whose arguments arrive unevaluated (a special form).
-
-    Why: ``quote``, ``if``, ``defun``... decide themselves what to evaluate.
-    """
-    return name, Function({RUN: ev})
-
-
 def _function(params: Params, body: Callable[[Context, list[Value]], Value]) -> Function:
     """A function with fixed parameters: bind and evaluate the arguments, then ``body(ctx, values)``.
 
@@ -257,11 +235,9 @@ def _function(params: Params, body: Callable[[Context, list[Value]], Value]) -> 
     both follow the same positional/named rules. ``values`` are in parameter
     order; ``ctx`` is the caller's context.
     """
-    # ev = lambda ctx, form: body(ctx, params.bind(form[1:], lambda a: evaluate(ctx, a)))
-    # return Function({RUN: ev})
     def ev(ctx: Context, form: Form) -> Value:
         return body(ctx, params.bind(form[1:], lambda a: evaluate(ctx, a)))
-    return Function({RUN: ev})
+    return ev
 
 
 def _strict(name: str, fn: Callable[..., Value], params: str | None = None) -> tuple[str, Function]:
@@ -274,7 +250,7 @@ def _strict(name: str, fn: Callable[..., Value], params: str | None = None) -> t
     - ``params`` "a b": ``_function`` with ``Params.parse(tuple(params.split()))``
       (so named arguments work for built-ins too), then ``fn(*values)``.
     """
-    # params None -> Function({RUN: lambda ctx, form: fn([evaluate(ctx, a) for a in form[1:]])})
+    # params None -> lambda ctx, form: fn([evaluate(ctx, a) for a in form[1:]])
     # else -> _function(Params.parse(tuple(params.split())), lambda ctx, vs: fn(*vs))
     def apply(values: list[Value]) -> Value:
         # Huge exact numbers (int -> float conversion, Number.value) overflow
@@ -285,7 +261,7 @@ def _strict(name: str, fn: Callable[..., Value], params: str | None = None) -> t
             raise TyllEvalError(f"{name}: {e}") from None
 
     if params is None:
-        return name, Function({RUN: lambda ctx, form: apply([evaluate(ctx, a) for a in form[1:]])})
+        return name, lambda ctx, form: apply([evaluate(ctx, a) for a in form[1:]])
     return name, _function(Params.parse(tuple(params.split())), lambda ctx, vs: apply(vs))
 
 
@@ -298,12 +274,12 @@ def evaluate(ctx: Context, expr: Value) -> Value:
 
     Flow:
     - str/Number (atoms first: str is iterable):
-      exp = ctx.expansion(expr, _ATOMS)  (a Number stops at a scope's leaf
+      exp = ctx.lookup(expr, _ATOMS)  (a Number stops at a scope's leaf
       block; at a user root it simply misses);
       None -> expr; type(exp) is _Variable -> exp.value;
       else (a macro) -> _expanded(ctx, expr);
-    - not a tuple (a Function value, a foreign item) or nil -> expr;
-    - ctx.expansion(expr[0], _MACROS) visible -> _expanded(ctx, expr);
+    - not a tuple (a function value, a foreign item) or nil -> expr;
+    - ctx.lookup(expr[0], _MACROS) visible -> _expanded(ctx, expr);
       (fast path: no generator unless a macro matches)
     - return _call(ctx, expr).
 
@@ -311,13 +287,13 @@ def evaluate(ctx: Context, expr: Value) -> Value:
     evaluate_all turns into TyllEvalError.
     """
     if isinstance(expr, (str, Number)):
-        exp = ctx.expansion(expr, _ATOMS)
+        exp = ctx.lookup(expr, _ATOMS)
         if exp is None:
             return expr
         return exp.value if type(exp) is _Variable else _expanded(ctx, expr)
     if not isinstance(expr, tuple) or not expr:
         return expr
-    if ctx.expansion(expr[0], _MACROS) is not None:
+    if ctx.lookup(expr[0], _MACROS) is not None:
         return _expanded(ctx, expr)
     return _call(ctx, expr)
 
@@ -328,11 +304,8 @@ def _call(ctx: Context, expr: Form) -> Value:
     Why: shared by ``evaluate`` and ``_expanded``; "no function" is not an
     error but a value that can't be evaluated further.
     """
-    # fn = ctx.function(expr[0]); ev = fn and fn.evaluators.get(RUN)
-    # ev None -> expr; else ev(ctx, expr)
-    fn = ctx.function(expr[0])
-    ev = fn.evaluators.get(RUN) if fn is not None else None
-    return expr if ev is None else ev(ctx, expr)
+    fn = ctx.lookup(expr[0], RUN)
+    return expr if fn is None else fn(ctx, expr)
 
 
 def _expanded(ctx: Context, expr: Value) -> Value:
@@ -346,7 +319,7 @@ def _expanded(ctx: Context, expr: Value) -> Value:
     result: Value = NIL
     for x in ctx.expand((expr,), _MACROS):
         if isinstance(x, (str, Number)):
-            var = ctx.expansion(x, (VARS,))
+            var = ctx.lookup(x, VARS)
             result = var.value if type(var) is _Variable else x
         elif isinstance(x, tuple) and x:
             result = _call(ctx, x)
@@ -562,22 +535,21 @@ def _setq(ctx: Context, form: Form) -> Value:
 
     Flow:
     - name, expr = _SETQ.bind(form[1:], _identity); value = evaluate(ctx, expr);
-    - var = ctx.expansion(name, (VARS,)); not a _Variable -> TyllEvalError
+    - var = ctx.lookup(name, VARS); not a _Variable -> TyllEvalError
       (setq never creates variables: use let);
     - var is a CONSTANTS entry -> TyllEvalError (shared by every context);
-    - object.__setattr__(var, "value", value)  (in place, in its own scope);
+    - var.value = value  (in place, in its own scope);
     - return value.
     """
     name, expr = _SETQ.bind(form[1:], _identity)
     value = evaluate(ctx, expr)
-    var = ctx.expansion(name, (VARS,))
+    var = ctx.lookup(name, VARS)
     if type(var) is not _Variable:
         raise TyllEvalError(f"setq of an unbound variable {reprlib.repr(name)} (use let)")
     for _, c in CONSTANTS:
         if var is c:
             raise TyllEvalError(f"setq of the constant {reprlib.repr(name)}")
-    # Unusual pattern: _Variable is frozen; value is its one mutable field.
-    object.__setattr__(var, "value", value)
+    var.value = value
     return value
 
 
@@ -613,7 +585,7 @@ def _make_lambda(ctx: Context, spec: SExpr, body: SExpr) -> Function:
 
 
 def _lambda(ctx: Context, form: Form) -> Value:
-    """(lambda args do) -> an unregistered Function value. Named: {lambda; args: x, do: * x x}."""
+    """(lambda args do) -> an unregistered function value. Named: {lambda; args: x, do: * x x}."""
     # spec, body = _LAMBDA.bind(form[1:], _identity); return _make_lambda(ctx, spec, body)
     spec, body = _LAMBDA.bind(form[1:], _identity)
     return _make_lambda(ctx, spec, body)
@@ -627,20 +599,20 @@ def _defun(ctx: Context, form: Form) -> Value:
 
     Flow:
     - name, spec, body = _DEFUN.bind(form[1:], _identity);
-    - name already in ctx.functions (own scope) -> TyllEvalError
+    - name already in ctx.lists[RUN] (own scope) -> TyllEvalError
       (redefinition only in sub-scopes);
-    - ctx.expansion(name, (VARS,)) is a visible _Variable -> TyllEvalError;
-    - ctx.functions[name] = _make_lambda(ctx, spec, body) (an unhashable
+    - ctx.lookup(name, VARS) is a visible _Variable -> TyllEvalError;
+    - ctx.lists[RUN][name] = _make_lambda(ctx, spec, body) (an unhashable
       name raises TypeError); return name.
 
     The body is one expression; use progn for several.
     """
     name, spec, body = _DEFUN.bind(form[1:], _identity)
-    if name in ctx.functions:
+    if name in ctx.lists[RUN]:
         raise TyllEvalError(f"function {reprlib.repr(name)} already defined in this scope")
-    if type(ctx.expansion(name, (VARS,))) is _Variable:
+    if type(ctx.lookup(name, VARS)) is _Variable:
         raise TyllEvalError(f"function name {reprlib.repr(name)} is a visible variable")
-    ctx.functions[name] = _make_lambda(ctx, spec, body)
+    ctx.lists[RUN][name] = _make_lambda(ctx, spec, body)
     return name
 
 
@@ -648,31 +620,30 @@ _FUNCTION = Params.parse(("name",))
 
 
 def _function_form(ctx: Context, form: Form) -> Value:
-    """(function name) -> the visible Function named ``name``; none -> TyllEvalError."""
+    """(function name) -> the visible function named ``name``; none -> TyllEvalError."""
     (name,) = _FUNCTION.bind(form[1:], _identity)
-    fn = ctx.function(name)
+    fn = ctx.lookup(name, RUN)
     if fn is None:
         raise TyllEvalError(f"no function named {reprlib.repr(name)}")
     return fn
 
 
 def _funcall(ctx: Context, form: Form) -> Value:
-    """(funcall f args...): call the Function value of ``f`` with the remaining arguments.
+    """(funcall f args...): call the function value of ``f`` with the remaining arguments.
 
     Flow:
     - f = evaluate(ctx, first argument) (none -> TyllEvalError);
-    - not a Function or no RUN evaluator -> TyllEvalError;
-    - return f.evaluators[RUN](ctx, form[1:]): the call ``(f args...)`` is
-      passed unevaluated, since the evaluator evaluates (or not) and binds
-      the arguments itself; named arguments therefore work too.
+    - not callable -> TyllEvalError;
+    - return f(ctx, form[1:]): the call ``(f args...)`` is passed
+      unevaluated, since the function evaluates (or not) and binds the
+      arguments itself; named arguments therefore work too.
     """
     if len(form) < 2:
         raise TyllEvalError("funcall needs a function")
     f = evaluate(ctx, form[1])
-    ev = f.evaluators.get(RUN) if isinstance(f, Function) else None
-    if ev is None:
+    if not callable(f):
         raise TyllEvalError(f"funcall of a non-function: {reprlib.repr(f)}")
-    return ev(ctx, form[1:])
+    return f(ctx, form[1:])
 
 
 # ============================================================================
@@ -764,17 +735,16 @@ def _equal(x: Value, y: Value) -> Value:
 
     - S-expressions: equal atoms (Number equality is structural, so
       (equal 2 2.0) is nil; use = for values) and element-wise equal tuples;
-    - Function values: identity only;
+    - function values: identity only;
     - any other non-S-expression -> TyllEvalError.
 
-    Iterative pairwise walk (not name_key: it can't hold Function values,
-    and input may be deep).
+    Iterative pairwise walk (input may be deep).
     """
-    # Kinds: 0 atom, 1 tuple, 2 Function; anything else raises.
+    # Kinds: 0 atom, 1 tuple, 2 function; anything else raises.
     def kind(v: Value) -> int:
         if isinstance(v, (str, Number)):
             return 0
-        if isinstance(v, Function):
+        if callable(v):
             return 2
         if isinstance(v, tuple):
             return 1
@@ -806,14 +776,14 @@ def _cons(head: Value, tail: Value) -> Value:
 
 
 def _car(x: Value) -> Value:
-    """(car (a b)) -> a; (car nil) -> nil; an atom or Function raises."""
+    """(car (a b)) -> a; (car nil) -> nil; an atom or a function raises."""
     if not isinstance(x, tuple):
         raise TyllEvalError(f"car of a non-tuple: {reprlib.repr(x)}")
     return x[0] if x else NIL
 
 
 def _cdr(x: Value) -> Value:
-    """(cdr (a b)) -> (b); (cdr nil) -> nil; an atom or Function raises."""
+    """(cdr (a b)) -> (b); (cdr nil) -> nil; an atom or a function raises."""
     if not isinstance(x, tuple):
         raise TyllEvalError(f"cdr of a non-tuple: {reprlib.repr(x)}")
     return x[1:]
@@ -829,20 +799,20 @@ def _atom(x: Value) -> Value:
 # ============================================================================
 
 SPECIAL_FORMS: list[tuple[str, Function]] = [
-    _special("quote", _quote),
-    _special("if", _if),
-    _special("cond", _cond),
-    _special("and", _and),
-    _special("or", _or),
-    _special("let", _let),
-    _special("setq", _setq),
-    _special("progn", _progn),
-    _special("lambda", _lambda),
-    _special("defun", _defun),
-    _special("function", _function_form),
+    ("quote", _quote),
+    ("if", _if),
+    ("cond", _cond),
+    ("and", _and),
+    ("or", _or),
+    ("let", _let),
+    ("setq", _setq),
+    ("progn", _progn),
+    ("lambda", _lambda),
+    ("defun", _defun),
+    ("function", _function_form),
     # A regular function in CL; special here because the called function
     # evaluates its own arguments.
-    _special("funcall", _funcall),
+    ("funcall", _funcall),
 ]
 
 ARITHMETIC: list[tuple[str, Function]] = [
@@ -876,4 +846,4 @@ LISTS: list[tuple[str, Function]] = [
 BUILTINS: list[tuple[str, Function]] = SPECIAL_FORMS + ARITHMETIC + PREDICATES + LISTS
 
 # Variables shared by every context that installs them; setq refuses them.
-CONSTANTS: list[tuple[str, Expansion]] = [(TRUE, _variable(TRUE))]
+CONSTANTS: list[tuple[str, _Variable]] = [(TRUE, _Variable(TRUE))]

@@ -1,7 +1,7 @@
 import pytest
 
-from tyll import Context, Expansion, Function, Number, TyllEvalError, parse
-from tyll.simple_runtime import BUILTINS, CONSTANTS, VARS, evaluate, evaluate_all
+from tyll import Context, Number, TyllEvalError, parse
+from tyll.simple_runtime import BUILTINS, CONSTANTS, RUN, VARS, evaluate, evaluate_all
 
 # ============================================================================
 # Helpers
@@ -13,8 +13,8 @@ def I(m, suffix=""):
 
 def runtime():
     ctx = Context()
-    ctx.functions.update(BUILTINS)
-    ctx.expansions[VARS].update(CONSTANTS)
+    ctx.lists[RUN].update(BUILTINS)
+    ctx.lists[VARS].update(CONSTANTS)
     return ctx
 
 
@@ -56,7 +56,7 @@ def test_constant_t():
 def test_lisp2_namespaces():
     # A function registered from Python skips the name checks.
     ctx = runtime()
-    ctx.functions["t"] = Function({"run": lambda ctx, form: "called"})
+    ctx.lists[RUN]["t"] = lambda ctx, form: "called"
     assert run("t (t)", ctx) == ["t", "called"]
 
 
@@ -206,14 +206,14 @@ def test_named_argument_capture_is_accepted_risk():
     # The name check can't see a function defined after the parameter.
     ctx = runtime()
     run("(defun f (x) x)", ctx)
-    ctx.functions["x"] = Function({"run": lambda ctx, form: "called"})
+    ctx.lists[RUN]["x"] = lambda ctx, form: "called"
     assert last("(f (x 1))", ctx) == I(1)
 
 
 def test_function_values():
     ctx = runtime()
     f = last("(function car)", ctx)
-    assert isinstance(f, Function) and f is ctx.function("car")
+    assert f is ctx.lookup("car", RUN)
     assert last("(funcall (function car) (quote (a b)))") == "a"
     assert last("(funcall (lambda (x y) (- x y)) (y 1) (x 3))") == I(2)
     fails("(function no-such)")
@@ -231,8 +231,8 @@ def test_equal_on_function_values():
 
 def test_macros_from_python():
     ctx = runtime()
-    ctx.expansions["global"]["twice"] = Expansion(lambda ctx, form: [form[1]] * 2)
-    ctx.expansions["global"]["one"] = Expansion(lambda ctx, form: [I(1)])
+    ctx.lists["global"]["twice"] = lambda ctx, form: [form[1]] * 2
+    ctx.lists["global"]["one"] = lambda ctx, form: [I(1)]
     assert last("(let [x 0] (progn (twice (setq x (+ x 1))) x))", ctx) == I(2)
     assert last("(+ one one)", ctx) == I(2)
 

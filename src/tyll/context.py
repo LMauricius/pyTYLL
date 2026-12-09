@@ -1,21 +1,22 @@
-"""Evaluation context: named expansion lists and functions, with a parent chain.
+"""Evaluation context: named lists of definitions, with a parent chain.
 
-A ``Context`` turns a stream of items into a processor's result:
+A definition is a plain callable ``(ctx, form)``; only the list it is in
+tells a macro from a function. A ``Context`` turns a stream of items into a
+processor's result:
 
 1. **expand**: an item whose name (an atom itself, or the head of a tuple)
-   names an ``Expansion`` in one of the requested lists is replaced, in place,
-   by the items that expansion returns (0..n of them), which are expanded
-   again. Only the top level is expanded; subtrees are left alone
-   (an expander or evaluator calls ``ctx.expand`` on them when needed).
-2. **evaluate**: every expanded item that is a tuple whose head names a
-   ``Function`` with an evaluator under one of the requested keys is passed to
-   the first such evaluator.
+   is defined in one of the expansion lists is replaced, in place, by the
+   items its definition returns (0..n of them), which are expanded again.
+   Only the top level is expanded; subtrees are left alone (a definition
+   calls ``ctx.expand`` on them when needed).
+2. **evaluate**: every expanded item that is a tuple whose head is defined
+   in one of the evaluator lists is passed to that definition.
 3. **process**: the expanded items (not the evaluator results) go to the
    processor, whose result ``run`` returns.
 
-Expansions live in named lists (``ctx.expansions["global"]``), selected per
-call like evaluators. Requested lists are tried in priority order; the first
-one with a visible match wins.
+Lists are selected per call (``run(expand="global", evaluators="run")``).
+Requested lists are tried in priority order; the first one with a visible
+match wins.
 
 Names are hashable S-expressions, not only ``str``: ``(a b)`` names a thing too.
 
@@ -29,7 +30,6 @@ from __future__ import annotations
 import reprlib
 from collections import defaultdict
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
-from dataclasses import dataclass
 from typing import Any, TypeAlias, TypeVar
 
 from .errors import TyllEvalError
@@ -42,12 +42,10 @@ R = TypeVar("R")  # processor result type
 # returns their (lazy) generator.
 Processor: TypeAlias = "Callable[[Context, Iterable[I]], R]"
 
-# evaluator(ctx, form) with the whole call tuple. Its result is ignored by
-# run(); it fails by raising.
-Evaluator: TypeAlias = "Callable[[Context, tuple[SExpr, ...]], object]"
-
-# expander(ctx, form) -> the items that replace the form (an atom or a call).
-Expander: TypeAlias = "Callable[[Context, Any], Iterable[Any]]"
+# definition(ctx, form): in an expansion list it returns the items that
+# replace the form (an atom or a call); in an evaluator list it gets a call,
+# its result is ignored by run(), and it fails by raising.
+Definition: TypeAlias = "Callable[[Context, SExpr], Any]"
 
 # A block entry that hides every key it returns True for.
 Predicate: TypeAlias = "Callable[[Hashable], bool]"
@@ -71,29 +69,6 @@ def _name(item: object) -> object:
     item is never registered, so it simply misses.
     """
     return item[0] if isinstance(item, tuple) and item else item
-
-
-# ============================================================================
-# Definitions
-# ============================================================================
-
-@dataclass(frozen=True, slots=True)
-class Expansion:
-    """Replaces an atom or a call (the form) named by its key by ``expand(ctx, form)``.
-
-    The output is spliced in and expanded again, on ``Context.expand``'s own
-    stack (iterative and depth-limited). An expander that wants its output
-    left alone emits a head that names no expansion.
-    """
-
-    expand: Expander
-
-
-@dataclass(frozen=True, slots=True)
-class Function:
-    """A callable name with evaluators selected by ``run(evaluators=...)``."""
-
-    evaluators: Mapping[str, Evaluator]
 
 
 # ============================================================================
@@ -161,10 +136,9 @@ class FrozenNameSet(frozenset[Hashable]):
 # ============================================================================
 
 class Context:
-    """Expansion lists and functions, with one parent chain.
+    """Named lists of definitions, with one parent chain.
 
-    Lookup of a name in one list (or in the functions) walks
-    ``self -> parent -> ...``; at each context:
+    Lookup of a name in one list walks ``self -> parent -> ...``; at each context:
 
     1. the block set of that list: a blocked name (or a predicate match)
        ends the lookup with None, hiding the context's own definition too;
@@ -172,104 +146,66 @@ class Context:
     3. otherwise the parent is asked.
 
     Blocks come first, so a leaf block set stops a lookup before any climbing.
-    Block sets may be ``FrozenNameSet`` and ``block_expansions`` any
-    ``Mapping`` (a read-only one is safe to share between contexts).
+    Block sets may be ``FrozenNameSet`` and ``blocks`` any ``Mapping`` (a
+    read-only one is safe to share between contexts).
 
     Attributes:
         parent: the next context of the chain, or None.
-        expansions: own expansion lists (``defaultdict`` of ``dict``, name -> ``Expansion``).
-        functions: own functions (``dict``, name -> ``Function``).
-        block_expansions: block set per expansion list (``defaultdict`` of ``NameSet``).
-        block_functions: blocked function names (``NameSet``).
+        lists: own lists (``defaultdict`` of ``dict``, name -> definition).
+        blocks: block set per list (``defaultdict`` of ``NameSet``).
     """
 
-    __slots__ = (
-        "expansions", "functions", "block_expansions", "block_functions",
-        "parent",
-    )
+    __slots__ = ("lists", "blocks", "parent")
 
     def __init__(
-        self,
-        *,
-        parent: Context | None = None,
-        block_expansions: Mapping[str, NameSet | FrozenNameSet] | None = None,
-        block_functions: NameSet | FrozenNameSet | None = None,
+        self, *, parent: Context | None = None, blocks: Mapping[str, NameSet | FrozenNameSet] | None = None
     ) -> None:
-        # expansions = defaultdict(dict); functions = {};
-        # block_expansions: given -> stored as is (no copy, so a shared
-        #   read-only mapping of frozen sets costs nothing per context);
-        #   None -> defaultdict(NameSet);
-        # block_functions: given -> as is; None -> NameSet().
+        # blocks: given -> stored as is (no copy, so a shared read-only
+        # mapping of frozen sets costs nothing per context).
         self.parent = parent
-        self.expansions: defaultdict[str, dict[Hashable, Expansion]] = defaultdict(dict)
-        self.functions: dict[Hashable, Function] = {}
-        self.block_expansions = defaultdict(NameSet) if block_expansions is None else block_expansions
-        self.block_functions = NameSet() if block_functions is None else block_functions
+        self.lists: defaultdict[str, dict[Hashable, Definition]] = defaultdict(dict)
+        self.blocks = defaultdict(NameSet) if blocks is None else blocks
 
-    def child(
-        self,
-        block_expansions: Mapping[str, NameSet | FrozenNameSet] | None = None,
-        block_functions: NameSet | FrozenNameSet | None = None,
-    ) -> Context:
+    def child(self, blocks: Mapping[str, NameSet | FrozenNameSet] | None = None) -> Context:
         """A new context of ``type(self)`` with ``self`` as parent (subclasses add their own state).
 
         The child gets its own blocks (fresh when None; given ones are stored as is).
         """
-        return type(self)(parent=self, block_expansions=block_expansions, block_functions=block_functions)
+        return type(self)(parent=self, blocks=blocks)
 
     # ------------------------------------------------------------------------
     # Lookup
     # ------------------------------------------------------------------------
 
-    def expansion(self, name: object, lists: str | tuple[str, ...] = "global") -> Expansion | None:
-        """The visible expansion for ``name`` in the first list (priority order) that has one."""
-        # for each list: found = self._lookup_expansion(name, list) -> return the first non-None.
+    def lookup(self, name: object, lists: str | tuple[str, ...] = "global") -> Definition | None:
+        """The visible definition of ``name`` in the first list (priority order) that has one."""
         for list_name in _keys(lists):
-            if (found := self._lookup_expansion(name, list_name)) is not None:
+            if (found := self._lookup(name, list_name)) is not None:
                 return found
         return None
 
-    def function(self, name: object) -> Function | None:
-        """The visible function for ``name``, or None."""
-        # Same walk as _lookup_expansion over functions/block_functions.
-        ctx = self
-        try:
-            while ctx is not None:
-                blk = ctx.block_functions
-                if name in blk:
-                    return None
-                for p in blk.predicates:
-                    if p(name):
-                        return None
-                if (found := ctx.functions.get(name)) is not None:
-                    return found
-                ctx = ctx.parent
-        except TypeError:  # an unhashable name is never registered
-            pass
-        return None
-
-    def _lookup_expansion(self, key: Hashable, name: str) -> Expansion | None:
+    def _lookup(self, key: Hashable, name: str) -> Definition | None:
         # Hot path (every atom and call head of a runtime): one direct loop,
         # no getattr dispatch, no predicate call per level.
         # ctx = self; while ctx:
-        #   blk = ctx.block_expansions.get(name)   # .get: never creates a list
+        #   blk = ctx.blocks.get(name)   # .get: never creates a list
         #   if blk is not None and (key in blk or any predicate p(key)):
         #       return None                         # plain for loop, no genexpr
-        #   reg = ctx.expansions.get(name)
+        #   reg = ctx.lists.get(name)
         #   if reg is not None and (found := reg.get(key)) is not None: return found
         #   ctx = ctx.parent
         # return None
         ctx = self
         try:
             while ctx is not None:
-                blk = ctx.block_expansions.get(name)
+                blk = ctx.blocks.get(name)
                 if blk is not None:
                     if key in blk:
                         return None
                     for p in blk.predicates:
                         if p(key):
                             return None
-                reg = ctx.expansions.get(name)
+                reg = ctx.lists.get(name)
                 if reg is not None and (found := reg.get(key)) is not None:
                     return found
                 ctx = ctx.parent
@@ -293,7 +229,7 @@ class Context:
         - next item of the top iterator; exhausted -> pop; empty stack -> stop;
         - _name(item) -> a visible expansion in the first matching list:
           len(stack) > max_depth -> TyllEvalError;
-          push iter(exp.expand(self, item)), so its output is expanded too;
+          push iter(exp(self, item)), so its output is expanded too;
         - otherwise yield item.
         """
         names = _keys(lists)
@@ -303,7 +239,7 @@ class Context:
                 key = _name(item)
                 exp = None
                 for list_name in names:
-                    if (exp := self._lookup_expansion(key, list_name)) is not None:
+                    if (exp := self._lookup(key, list_name)) is not None:
                         break
                 if exp is None:
                     yield item
@@ -311,7 +247,7 @@ class Context:
                     # stack[0] is the input, so len(stack) - 1 expansions are open.
                     if len(stack) > max_depth:
                         raise TyllEvalError(f"expansions nested deeper than {max_depth}: {reprlib.repr(item)}")
-                    stack.append(iter(exp.expand(self, item)))
+                    stack.append(iter(exp(self, item)))
                     break  # continue with the new top iterator
             else:
                 stack.pop()
@@ -324,33 +260,22 @@ class Context:
         processor: Processor[Any, R] | None = None,
         max_depth: int = 100,
     ) -> R | bool:
-        """Expand ``input``, call function evaluators, then process.
+        """Expand ``input``, call the evaluator definitions, then process.
 
         Flow:
-        - lists = _keys(expand); keys = _keys(evaluators), in priority order;
-        - items = list(self.expand(input, lists, max_depth)): eager, so every evaluator
-          runs (and may fail) before the processor sees anything;
-        - called = False; for each non-empty tuple item: visible function of
-          its head -> the first key in ``keys`` it has an evaluator for ->
-          call it with (self, item); called = True (a function with none of
-          the keys is skipped; results are the evaluator's business);
+        - items = list(self.expand(input, expand, max_depth)): eager, so every
+          evaluator runs (and may fail) before the processor sees anything;
+        - called = False; for each non-empty tuple item: the visible definition
+          of its head in the ``evaluators`` lists -> call it with (self, item);
+          called = True (results are the definition's business);
         - processor given -> return processor(self, items); else return called.
         Evaluator errors propagate unchanged.
         """
-        lists = _keys(expand)
         keys = _keys(evaluators)
-        items = list(self.expand(input, lists, max_depth))
+        items = list(self.expand(input, expand, max_depth))
         called = False
         for item in items:
-            if not isinstance(item, tuple) or not item:
-                continue
-            fn = self.function(item[0])
-            if fn is None:
-                continue
-            evs = fn.evaluators
-            for k in keys:
-                if (ev := evs.get(k)) is not None:
-                    ev(self, item)
-                    called = True
-                    break
+            if isinstance(item, tuple) and item and (fn := self.lookup(item[0], keys)) is not None:
+                fn(self, item)
+                called = True
         return processor(self, items) if processor is not None else called

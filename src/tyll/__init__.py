@@ -4,10 +4,7 @@ Parses TYLL text into S-expressions: ``str`` and ``Number`` atoms, and tuples
 (nil is the empty tuple). ``Context`` expands and evaluates them.
 """
 
-from .context import (
-    Context, Evaluator, Expander, Expansion, FrozenNameSet, Function, NameSet, Predicate,
-    Processor,
-)
+from .context import Context, Definition, FrozenNameSet, NameSet, Predicate, Processor
 from .errors import TyllError, TyllEvalError, TyllSyntaxError
 from .parser import parse
 from .sexpr import NIL, Atom, Number, SExpr, is_atom, is_nil, is_tuple
@@ -16,11 +13,8 @@ __all__ = [
     "NIL",
     "Atom",
     "Context",
-    "Evaluator",
-    "Expander",
-    "Expansion",
+    "Definition",
     "FrozenNameSet",
-    "Function",
     "NameSet",
     "Number",
     "Predicate",
