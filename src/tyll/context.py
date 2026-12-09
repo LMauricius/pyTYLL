@@ -1,4 +1,4 @@
-"""Evaluation context: named expansion lists, functions and user data, with a parent chain.
+"""Evaluation context: named expansion lists and functions, with a parent chain.
 
 A ``Context`` turns a stream of items into a processor's result:
 
@@ -211,7 +211,7 @@ class FrozenNameSet(frozenset[Hashable]):
 # ============================================================================
 
 class Context:
-    """Expansion lists, functions and user data, with one parent chain.
+    """Expansion lists and functions, with one parent chain.
 
     Lookup of a name in one list (or in the functions) walks
     ``self -> parent -> ...``; at each context:
@@ -231,21 +231,19 @@ class Context:
         functions: own functions (``Registry``).
         block_expansions: block set per expansion list (``defaultdict`` of ``NameSet``).
         block_functions: blocked function names (``NameSet``).
-        data: free user data (a ``dict``), untouched by the library.
         max_expansion_depth: nesting limit of expansions producing expansions
             (default 100); guards ``(a) -> (a)``.
     """
 
     __slots__ = (
         "expansions", "functions", "block_expansions", "block_functions",
-        "data", "max_expansion_depth", "parent",
+        "max_expansion_depth", "parent",
     )
 
     def __init__(
         self,
         *,
         parent: Context | None = None,
-        data: dict[Any, Any] | None = None,
         block_expansions: Mapping[str, NameSet | FrozenNameSet] | None = None,
         block_functions: NameSet | FrozenNameSet | None = None,
         max_expansion_depth: int = 100,
@@ -254,30 +252,26 @@ class Context:
         # block_expansions: given -> stored as is (no copy, so a shared
         #   read-only mapping of frozen sets costs nothing per context);
         #   None -> defaultdict(NameSet);
-        # block_functions: given -> as is; None -> NameSet();
-        # data: a fresh dict when None, never a shared default.
+        # block_functions: given -> as is; None -> NameSet().
         self.parent = parent
         self.expansions: defaultdict[str, Registry[Expansion]] = defaultdict(Registry)
         self.functions: Registry[Function] = Registry()
         self.block_expansions = defaultdict(NameSet) if block_expansions is None else block_expansions
         self.block_functions = NameSet() if block_functions is None else block_functions
-        self.data = {} if data is None else data
         self.max_expansion_depth = max_expansion_depth
 
     def child(
         self,
-        data: dict[Any, Any] | None = None,
         block_expansions: Mapping[str, NameSet | FrozenNameSet] | None = None,
         block_functions: NameSet | FrozenNameSet | None = None,
     ) -> Context:
-        """A new context with ``self`` as parent.
+        """A new context of ``type(self)`` with ``self`` as parent (subclasses add their own state).
 
-        The child gets its own ``data`` (fresh when None) and blocks (fresh
-        when None; given ones are stored as is), and inherits
-        ``max_expansion_depth``.
+        The child gets its own blocks (fresh when None; given ones are stored
+        as is), and inherits ``max_expansion_depth``.
         """
-        return Context(
-            parent=self, data=data, block_expansions=block_expansions,
+        return type(self)(
+            parent=self, block_expansions=block_expansions,
             block_functions=block_functions, max_expansion_depth=self.max_expansion_depth,
         )
 

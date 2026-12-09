@@ -72,11 +72,13 @@ def test_frozen_nameset():
 # Context construction
 # ============================================================================
 
-def test_child_data_blocks_and_depth():
-    root = Context(data={"k": 1}, max_expansion_depth=7)
+def test_child_type_blocks_and_depth():
+    class Sub(Context):
+        __slots__ = ()
+
+    root = Sub(max_expansion_depth=7)
     c = root.child()
-    assert c.parent is root and root.parent is None
-    assert c.data == {} and c.data is not root.data
+    assert c.parent is root and root.parent is None and type(c) is Sub
     assert c.max_expansion_depth == 7
     assert c.block_functions is not root.block_functions
     assert Context().max_expansion_depth == 100
