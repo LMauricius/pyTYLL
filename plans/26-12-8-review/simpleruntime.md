@@ -109,7 +109,7 @@ Positional arguments fill the slots not bound by name, wherever the named ones a
 ## [Issue] Name checks reject idiomatic Lisp-2 code
     kind: design
     severity: low
-    done: false
+    done: true
 
 `lambda`, `defun` and `let` reject a variable that is named like a
 visible function, and `defun` rejects a function named like a
@@ -122,6 +122,9 @@ They exist only to make shape-detected
 named arguments less likely to capture a call.
 
 The proposal is to remove the checks together with shape detection, once named arguments carry an explicit marker.
+
+**Decision:** the checks are removed; the ambiguity check in `Params.bind` replaced their purpose.
+`lambda`, `defun` and `let` now reject only reserved variable names: the constants, `arg` and the special forms' names.
 
 Blocked by:
 - [Issue] Named arguments capture positional calls

@@ -66,13 +66,15 @@ The caller writes `(arg name expr)` or `{f; arg name: expr}` to name the argumen
 ## [Issue] Name checks run at definition time only
     kind: limitation
     severity: low
-    done: false
+    done: true
 
 `lambda`, `defun` and `let` reject variable names that are visible functions, and `defun` rejects names of visible variables.
 The checks run once per definition, never per call, to keep calls fast. Consequently:
 
 - A function defined after a `lambda` is not checked against that lambda's parameters.
 - Functions and expansions registered from Python skip the checks entirely.
+
+**Resolution:** the checks are removed. Clashes between the namespaces are legal, and the ambiguous named arguments they guarded against raise at call time.
 
 Since variables are looked up only for atoms and functions only for call heads, a clash never changes what runs; the checks only prevent confusing code.
 
@@ -151,10 +153,12 @@ CL `eq` (identity) is deliberately missing, because the identity of atoms depend
 ## [Issue] The constant t can be shadowed
     kind: limitation
     severity: low
-    done: false
+    done: true
 
 `setq` refuses the shared `CONSTANTS`, but `let` and parameters may still bind a variable named `t`.
 CL forbids binding constants.
+
+**Resolution:** `let`, `lambda` and `defun` reject the names in `CONSTANTS` as variable names.
 
 ## [Issue] Function values reach the processor
     kind: design

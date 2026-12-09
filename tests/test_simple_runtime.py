@@ -54,7 +54,9 @@ def test_constant_t():
 
 
 def test_lisp2_namespaces():
-    # A function registered from Python skips the name checks.
+    assert last("(let [list 1] (list list))") == (I(1),)
+    assert last("(defun car_twice (car) (car (car car))) (car_twice (quote ((1))))") == I(1)
+    assert last("(let [x 1] (progn (defun x () 2) (+ x (x))))") == I(3)
     ctx = runtime()
     ctx.lists[RUN]["t"] = lambda ctx, form: "called"
     assert run("t (t)", ctx) == ["t", "called"]
@@ -117,7 +119,9 @@ def test_let_errors():
     fails("(let [a 1, a 2] a)")
     fails("(let [1 2] 3)")
     fails("(let x x)")
-    fails("(let [list 1] list)")  # list is a visible function: name check
+    fails("(let [t 1] t)")  # reserved: constants, arg, special forms
+    fails("(let [arg 1] arg)")
+    fails("(let [if 1] if)")
 
 
 def test_setq_rules():
@@ -202,10 +206,9 @@ def test_deep_recursion_becomes_eval_error():
 def test_defun_name_checks():
     fails("(defun f () 1) (defun f () 2)")
     assert last("(defun f () 1) (let [x 0] (progn (defun f () 2) (f)))") == I(2)
-    fails("(let [x 1] (defun x () 1))")
-    fails("(defun f (car) car)")
-    fails("(lambda (car) car)")
     fails("(defun arg (a) a)")
+    fails("(defun f (t) t)")
+    fails("(lambda (quote) quote)")
 
 
 def test_ambiguous_named_arguments():

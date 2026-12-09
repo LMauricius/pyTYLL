@@ -120,16 +120,16 @@ def _scope(parent: Context, names: Iterable[str], values: Iterable[Value]) -> Co
     return scope
 
 
-def _check_not_function(ctx: Context, names: Iterable[str]) -> None:
-    """Raise when a variable name is a visible function.
+def _check_variable_names(names: Iterable[str]) -> None:
+    """Raise when a variable name is reserved (``_RESERVED``).
 
-    Why: names in both namespaces are legal in a Lisp-2 but confusing to
-    read; the check runs once per definition (lambda, defun, let), never per
-    call.
+    Why: a Lisp-2 allows any other name, but binding a constant, the ``arg``
+    marker or a special form's name only confuses; the check runs once per
+    definition (lambda, defun, let), never per call.
     """
     for n in names:
-        if ctx.lookup(n, RUN) is not None:
-            raise TyllEvalError(f"variable name {n!r} is a visible function")
+        if n in _RESERVED:
+            raise TyllEvalError(f"variable name {n!r} is reserved")
 
 
 def _num(x: Value) -> int | float:
@@ -533,7 +533,7 @@ def _let(ctx: Context, form: Form) -> Value:
         exprs.append(b[1])
     if len(set(names)) != len(names):
         raise TyllEvalError(f"duplicate let names: {names!r}")
-    _check_not_function(ctx, names)
+    _check_variable_names(names)
 
     # Parallel let: every value is computed in ctx before any is bound.
     values = [NIL if e is None else evaluate(ctx, e) for e in exprs]
@@ -579,7 +579,7 @@ def _make_lambda(ctx: Context, spec: SExpr, body: SExpr) -> Function:
     """
     params = Params.parse(spec)
     names = params.names
-    _check_not_function(ctx, names)
+    _check_variable_names(names)
 
     def run(call_ctx: Context, values: list[Value]) -> Value:
         return evaluate(_scope(ctx, names, values), body)
@@ -599,17 +599,15 @@ _DEFUN = Params.parse(("name", "args", "do"))
 def _defun(ctx: Context, form: Form) -> Value:
     """(defun name args do): define a function in ``ctx``; returns its name.
 
-    Redefinition is allowed only in sub-scopes, and the name must not be a
-    visible variable or ``arg`` (the named-argument marker). The body is one
-    expression; use progn for several.
+    Redefinition is allowed only in sub-scopes, and the name must not be
+    ``arg`` (the named-argument marker). The body is one expression; use
+    progn for several.
     """
     name, spec, body = _DEFUN.bind(ctx, form[1:], _identity)
     if name == _ARG:
         raise TyllEvalError("arg is reserved for named arguments")
     if name in ctx.lists[RUN]:
         raise TyllEvalError(f"function {reprlib.repr(name)} already defined in this scope")
-    if type(ctx.lookup(name, VARS)) is _Variable:
-        raise TyllEvalError(f"function name {reprlib.repr(name)} is a visible variable")
     ctx.lists[RUN][name] = _make_lambda(ctx, spec, body)
     return name
 
@@ -842,3 +840,6 @@ BUILTINS: list[tuple[str, Function]] = SPECIAL_FORMS + ARITHMETIC + PREDICATES +
 
 # Variables shared by every context that installs them; setq refuses them.
 CONSTANTS: list[tuple[str, _Variable]] = [(TRUE, _Variable(TRUE))]
+
+# Names no let, lambda or defun may bind as variables.
+_RESERVED = frozenset([_ARG, *(n for n, _ in CONSTANTS), *(n for n, _ in SPECIAL_FORMS)])
