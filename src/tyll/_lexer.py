@@ -45,11 +45,23 @@ ATOM: Final = 12      # token kind only, never a character class
 
 Token = tuple[int, "str | Number | tuple[()] | None", int]
 
-_DIGITS: Final = "0123456789"
-_HEX_DIGITS: Final = frozenset("0123456789abcdefABCDEF")
-# Base prefix letter -> (base, digits of that base).
-_BASES: Final = {"x": (16, _HEX_DIGITS), "b": (2, frozenset("01")), "o": (8, frozenset("01234567"))}
-_DECIMAL: Final = frozenset(_DIGITS)
+
+def _run(d: str) -> str:
+    """Digits of class ``d`` with single ``_`` separators (6 numbers rule 3)."""
+    return f"[{d}]+(?:_[{d}]+)*"
+
+
+# A number up to its suffix (6, numbers). Digit classes are spelled [0-9],
+# never \d, which accepts non-ASCII digits. 0x.8, 0xZ are no numbers and
+# 0X10 is 0 with the suffix X10.
+_NUMBER: Final = re.compile(
+    rf"(?:0x(?P<x>{_run('0-9a-fA-F')})(?:\.(?P<xf>{_run('0-9a-fA-F')}))?"
+    rf"|0o(?P<o>{_run('0-7')})(?:\.(?P<of>{_run('0-7')}))?"
+    rf"|0b(?P<b>{_run('01')})(?:\.(?P<bf>{_run('01')}))?"
+    rf"|(?!0[xob])(?=\.?[0-9])(?P<d>{_run('0-9')})?(?:\.(?P<df>{_run('0-9')}))?)"
+    rf"(?:_(?P<e>[+-][0-9]+))?"
+)
+_NUMBER_GROUPS: Final = ((16, "x"), (8, "o"), (2, "b"), (10, "d"))  # base, group of the whole part
 
 _SIMPLE_ESCAPES: Final = {
     "n": "\n", "_": " ", "t": "\t", "v": "\v", "r": "\r",
@@ -182,25 +194,6 @@ def _unescape(src: str, start: int, end: int) -> str:
     return _ESCAPE.sub(decode, text)
 
 
-def _digits(src: str, pos: int, valid: frozenset[str]) -> int:
-    """End of a run of digits of ``valid`` with single ``_`` separators.
-
-    Why: integer and fraction parts share the separator rule (6 numbers
-    rule 3): a ``_`` counts only between two digits; anything else ends the
-    part (and starts the suffix or the exponent).
-    """
-    n = len(src)
-    while pos < n:
-        c = src[pos]
-        if c in valid:
-            pos += 1
-        elif c == "_" and pos + 1 < n and src[pos + 1] in valid:
-            pos += 2
-        else:
-            break
-    return pos
-
-
 def _scan_text(src: str, pos: int) -> tuple[str, int]:
     """Scan a run of word characters and escapes; return the decoded text and its end.
 
@@ -223,54 +216,22 @@ def _scan_text(src: str, pos: int) -> tuple[str, int]:
     return _unescape(src, start, pos), pos
 
 
-def _scan_number(src: str, pos: int, sign: int) -> tuple[Number, int] | None:
-    """Scan a number starting at a digit or ``.digit``; return it and the end of its word.
+def _scan_number(src: str, m: re.Match[str], sign: int) -> tuple[Number, int]:
+    """Build the number of a ``_NUMBER`` match; return it and the end of its word.
 
-    Why separate: the sign rule must know whether the word after ``+``/``-``
-    is a number before deciding the sign is not an operator (3.6, 6 rule 5).
-    Flow (6, numbers):
-    1. base prefix 0x/0b/0o; no digit of that base after it -> None (simple string);
-    2. integer digits with single ``_`` separators, collected without underscores;
-    3. fraction: ``.`` + digit of the base, counted for the exponent;
-    4. exponent: ``_`` + ``+``/``-`` + decimal digits (absorbs the sign);
-    5. suffix: the rest of the word, escapes decoded (_scan_text);
-    6. mantissa = int(digits, base) * sign.
+    Why separate: words and signed numbers (3.6, 6 rule 5) both build numbers.
+    Separators are removed, fraction digits lower the exponent, and the rest
+    of the word is the suffix, escapes decoded (_scan_text).
     """
-    n = len(src)
-
-    # 1. Base prefix
-    base, valid = 10, _DECIMAL
-    if src[pos] == "0" and (b := _BASES.get(src[pos + 1:pos + 2])):
-        base, valid = b
-        if src[pos + 2:pos + 3] not in valid:  # "" (EOF) is never in a set of digits
-            return None
-        pos += 2
-
-    # 2.-3. Integer and fraction digits
-    int_end = _digits(src, pos, valid)
-    text = src[pos:int_end].replace("_", "")
-    fraction = 0
-    pos = int_end
-    if src[pos:pos + 1] == "." and src[pos + 1:pos + 2] in valid:
-        frac_end = _digits(src, pos + 1, valid)
-        frac = src[pos + 1:frac_end].replace("_", "")
-        text += frac
-        fraction = len(frac)
-        pos = frac_end
-
-    # 4. Exponent: "_", sign, decimal digits (no separators).
-    exponent = 0
-    if src[pos:pos + 1] == "_" and src[pos + 1:pos + 2] in ("+", "-") and src[pos + 2:pos + 3] in _DECIMAL:
-        exp_end = pos + 3
-        while exp_end < n and src[exp_end] in _DECIMAL:
-            exp_end += 1
-        exponent = int(src[pos + 1:exp_end])
-        pos = exp_end
-
-    # 5. Suffix
-    suffix, end = _scan_text(src, pos)
-
-    return Number(int(text, base) * sign, base, exponent - fraction, suffix), end
+    g = m.groupdict()
+    for base, name in _NUMBER_GROUPS:
+        whole, frac = g[name] or "", g[name + "f"] or ""
+        if whole or frac:
+            break
+    frac = frac.replace("_", "")
+    suffix, end = _scan_text(src, m.end())
+    exponent = int(g["e"] or 0) - len(frac)
+    return Number(int(whole.replace("_", "") + frac, base) * sign, base, exponent, suffix), end
 
 
 def _scan_word(src: str, pos: int) -> tuple[str | tuple[()], int]:
@@ -386,9 +347,8 @@ def tokenize(src: str) -> Iterator[Token]:
     - OPEN / CLOSE / SEPARATOR: yield as is.
     - PUNCT: yield a one-character atom.
     - OPERATOR: take the maximal run; a lone ``+``/``-`` after a gap followed by
-      a number (_scan_number) becomes a signed number, else yield the run.
-    - WORD: digit or ``.digit`` start -> _scan_number (None -> _scan_word),
-      else _scan_word.
+      a number (_NUMBER) becomes a signed number, else yield the run.
+    - WORD: _NUMBER match -> _scan_number, else _scan_word.
     - FORBIDDEN -> 11.9.
     """
     n = len(src)
@@ -400,10 +360,8 @@ def tokenize(src: str) -> Iterator[Token]:
 
         # Atoms (most frequent first)
         if k == WORD:
-            r = None
-            if c in _DIGITS or (c == "." and src[pos + 1:pos + 2] in _DECIMAL):
-                r = _scan_number(src, pos, 1)
-            value, end = r or _scan_word(src, pos)
+            m = _NUMBER.match(src, pos)
+            value, end = _scan_number(src, m, 1) if m else _scan_word(src, pos)
             yield ATOM, value, pos
             pos, gap = end, False
         elif k == SPACE:
@@ -435,14 +393,12 @@ def tokenize(src: str) -> Iterator[Token]:
             while end < n and classify(src[end]) == OPERATOR:
                 end += 1
             # Signed number (3.6): a lone sign after a gap, followed by a number word.
-            if gap and end == pos + 1 and c in "+-" and end < n and (
-                src[end] in _DIGITS or (src[end] == "." and src[end + 1:end + 2] in _DECIMAL)
-            ) and (r := _scan_number(src, end, -1 if c == "-" else 1)):
-                yield ATOM, r[0], pos
-                pos = r[1]
+            if gap and end == pos + 1 and c in "+-" and (m := _NUMBER.match(src, end)):
+                value, end = _scan_number(src, m, -1 if c == "-" else 1)
+                yield ATOM, value, pos
             else:
                 yield ATOM, src[pos:end], pos
-                pos = end
+            pos = end
             gap = False
         elif k == QUOTE:
             width = _newline_at(src, pos + 1)
