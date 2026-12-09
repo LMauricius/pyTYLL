@@ -131,7 +131,6 @@ def _classify_unicode(c: str) -> int:
 
 def classify(c: str) -> int:
     """Class of one character outside strings and comments."""
-    # ASCII table hit, else _classify_unicode.
     o = ord(c)
     return _ASCII[o] if o < 128 else _classify_unicode(c)
 

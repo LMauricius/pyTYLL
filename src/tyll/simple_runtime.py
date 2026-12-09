@@ -109,12 +109,7 @@ def _scope(parent: Context, names: Iterable[str], values: Iterable[Value]) -> Co
     Names were checked when the binding form was defined (``Params.parse``
     callers), so this is the hot path and checks nothing.
     """
-    # scope = parent.child(blocks=_SCOPE_BLOCKS)
-    #   (shared, so a scope allocates no block containers)
-    # reg = scope.lists[VARS]
-    # for n, v in zip(names, values): reg[n] = _Variable(v)
-    # return scope
-    scope = parent.child(blocks=_SCOPE_BLOCKS)
+    scope = parent.child(blocks=_SCOPE_BLOCKS)  # shared, so a scope allocates no block containers
     reg = scope.lists[VARS]
     for n, v in zip(names, values):
         reg[n] = _Variable(v)
@@ -128,7 +123,6 @@ def _check_not_function(ctx: Context, names: Iterable[str]) -> None:
     read; the check runs once per definition (lambda, defun, let), never per
     call.
     """
-    # for n in names: ctx.lookup(n, RUN) is not None -> TyllEvalError
     for n in names:
         if ctx.lookup(n, RUN) is not None:
             raise TyllEvalError(f"variable name {n!r} is a visible function")
@@ -139,8 +133,6 @@ def _num(x: Value) -> int | float:
 
     Why: arithmetic works on Python numbers. Non-numbers raise.
     """
-    # type check Number -> x.value (Number.value: stub in sexpr.py);
-    # else TyllEvalError.
     if not isinstance(x, Number):
         raise TyllEvalError(f"not a number: {reprlib.repr(x)}")
     return x.value
@@ -156,7 +148,6 @@ def _same_suffix(values: Sequence[Number]) -> str:
     Why: ``5kg + 3m`` and ``5kg + 3`` have no meaning; quantities add and
     compare only in the same unit, and the result keeps it.
     """
-    # s = values[0].suffix; any other differs -> TyllEvalError; return s.
     s = values[0].suffix
     for v in values:
         if v.suffix != s:
@@ -170,7 +161,6 @@ def _mul_suffix(values: Sequence[Number]) -> str:
     Why: scaling a quantity is meaningful (``2 * 3m = 6m``); a product of
     two quantities needs a compound unit (``2m * 3m``), which raises.
     """
-    # found = ""; for v: v.suffix and found -> TyllEvalError; found = v.suffix or found
     found = ""
     for v in values:
         if v.suffix:
@@ -188,9 +178,6 @@ def _div_suffix(x: Number, y: Number, cancel: bool) -> str:
     (``7m mod 3m = 1m``). A unit in the divisor alone (``1 / 2s``) or two
     different units need a compound unit, which raises.
     """
-    # y.suffix == "" -> x.suffix;
-    # x.suffix == y.suffix -> "" if cancel else x.suffix;
-    # else TyllEvalError.
     if not y.suffix:
         return x.suffix
     if x.suffix == y.suffix:
@@ -205,9 +192,6 @@ def _number(v: int | float, suffix: str) -> Number:
     ``as_integer_ratio()`` denominator is a power of two, so it is
     ``Number(n, 2, -k)`` with no rounding.
     """
-    # int -> Number(v, 10, 0, suffix);
-    # finite float -> n, d = v.as_integer_ratio(); Number(n, 2, -(d.bit_length() - 1), suffix);
-    # inf/nan -> TyllEvalError (no TYLL spelling).
     if isinstance(v, int):
         return Number(v, 10, 0, suffix)
     if not isfinite(v):
@@ -223,7 +207,6 @@ def _truthy(x: Value) -> bool:
 
 def _bool(b: bool) -> SExpr:
     """Why: predicates must return S-expressions: ``t`` or nil."""
-    # TRUE if b else NIL
     return TRUE if b else NIL
 
 
@@ -250,8 +233,6 @@ def _strict(name: str, fn: Callable[..., Value], params: str | None = None) -> t
     - ``params`` "a b": ``_function`` with ``Params.parse(tuple(params.split()))``
       (so named arguments work for built-ins too), then ``fn(*values)``.
     """
-    # params None -> lambda ctx, form: fn([evaluate(ctx, a) for a in form[1:]])
-    # else -> _function(Params.parse(tuple(params.split())), lambda ctx, vs: fn(*vs))
     def apply(values: list[Value]) -> Value:
         # Huge exact numbers (int -> float conversion, Number.value) overflow
         # inside the plain functions; report them like any other bad input.
@@ -315,7 +296,6 @@ def _expanded(ctx: Context, expr: Value) -> Value:
     atom -> variable lookup in ``(VARS,)`` only (value or the atom itself);
     tuple -> _call. A macro producing several items acts like ``progn``.
     """
-    # result = NIL; for x in ctx.expand((expr,), _MACROS): result = <rules above>
     result: Value = NIL
     for x in ctx.expand((expr,), _MACROS):
         if isinstance(x, (str, Number)):
@@ -330,7 +310,6 @@ def _expanded(ctx: Context, expr: Value) -> Value:
 
 def evaluate_seq(ctx: Context, exprs: Iterable[Value]) -> Value:
     """Evaluate ``exprs`` in order; the last value, nil when empty (``progn``)."""
-    # result = NIL; for x in exprs: result = evaluate(ctx, x); return result
     result: Value = NIL
     for x in exprs:
         result = evaluate(ctx, x)
@@ -370,8 +349,6 @@ class Params:
         ``args: x y`` reads as ``(args (x y))``, ``args: x`` as ``(args x)``.
         Every name must be a ``str``; duplicates are a TyllEvalError.
         """
-        # str -> (spec,); tuple -> spec; else error;
-        # check each is str and unique; index = {n: i for i, n in enumerate(names)}.
         if isinstance(spec, str):
             names: tuple[str, ...] = (spec,)
         elif isinstance(spec, tuple):
@@ -449,8 +426,6 @@ def _if(ctx: Context, form: Form) -> Value:
 
     Named form: {if (< x 0); then: neg, else: pos}.
     """
-    # test, then, else_ = _IF.bind(form[1:], _identity)
-    # return evaluate(ctx, then if _truthy(evaluate(ctx, test)) else else_)
     test, then, else_ = _IF.bind(form[1:], _identity)
     return evaluate(ctx, then if _truthy(evaluate(ctx, test)) else else_)
 
@@ -493,13 +468,8 @@ _LET = Params.parse(("vars", "do"))
 def _let(ctx: Context, form: Form) -> Value:
     """(let ((x 1) (y 2)) body), or {let {x: 1, y: 2}; do: body}.
 
-    Flow:
-    - spec, body = _LET.bind(form[1:], _identity);
-    - each binding: a 2-tuple (name value), or a bare name bound to nil (CL);
-      names are str, unique (else TyllEvalError);
-    - _check_not_function(ctx, names);
-    - values evaluated in ctx, in order, before any is bound (parallel let);
-    - return evaluate(_scope(ctx, names, values), body).
+    A binding is a 2-tuple (name value) or a bare name bound to nil (CL);
+    names are unique strings.
     """
     spec, body = _LET.bind(form[1:], _identity)
     if not isinstance(spec, tuple):
@@ -530,15 +500,10 @@ _SETQ = Params.parse(("name", "value"))
 
 
 def _setq(ctx: Context, form: Form) -> Value:
-    """(setq name value): assign an existing variable; returns the value.
+    """(setq name value): assign an existing variable in its own scope; returns the value.
 
-    Flow:
-    - name, expr = _SETQ.bind(form[1:], _identity); value = evaluate(ctx, expr);
-    - var = ctx.lookup(name, VARS); not a _Variable -> TyllEvalError
-      (setq never creates variables: use let);
-    - var is a CONSTANTS entry -> TyllEvalError (shared by every context);
-    - var.value = value  (in place, in its own scope);
-    - return value.
+    setq never creates variables (use let) and refuses CONSTANTS, which
+    every context shares.
     """
     name, expr = _SETQ.bind(form[1:], _identity)
     value = evaluate(ctx, expr)
@@ -564,14 +529,9 @@ def _make_lambda(ctx: Context, spec: SExpr, body: SExpr) -> Function:
     """A user function closing over ``ctx``.
 
     Why: shared by ``lambda`` and ``defun`` (defun = lambda + register).
-
-    Flow:
-    - params = Params.parse(spec); _check_not_function(ctx, params.names);
-    - run(call_ctx, values) -> evaluate(_scope(ctx, params.names, values), body)
-      (call_ctx unused: the body runs in a child of the defining ctx, not of
-      the caller, which is what makes scope lexical; recursion works because
-      that child's function chain reaches ctx);
-    - return _function(params, run).
+    The body runs in a child of the defining ``ctx``, not of the caller
+    (``call_ctx`` is unused), which makes scope lexical; recursion works
+    because that child's chain reaches ``ctx``.
     """
     params = Params.parse(spec)
     names = params.names
@@ -585,7 +545,6 @@ def _make_lambda(ctx: Context, spec: SExpr, body: SExpr) -> Function:
 
 def _lambda(ctx: Context, form: Form) -> Value:
     """(lambda args do) -> an unregistered function value. Named: {lambda; args: x, do: * x x}."""
-    # spec, body = _LAMBDA.bind(form[1:], _identity); return _make_lambda(ctx, spec, body)
     spec, body = _LAMBDA.bind(form[1:], _identity)
     return _make_lambda(ctx, spec, body)
 
@@ -596,15 +555,8 @@ _DEFUN = Params.parse(("name", "args", "do"))
 def _defun(ctx: Context, form: Form) -> Value:
     """(defun name args do): define a function in ``ctx``; returns its name.
 
-    Flow:
-    - name, spec, body = _DEFUN.bind(form[1:], _identity);
-    - name already in ctx.lists[RUN] (own scope) -> TyllEvalError
-      (redefinition only in sub-scopes);
-    - ctx.lookup(name, VARS) is a visible _Variable -> TyllEvalError;
-    - ctx.lists[RUN][name] = _make_lambda(ctx, spec, body) (an unhashable
-      name raises TypeError); return name.
-
-    The body is one expression; use progn for several.
+    Redefinition is allowed only in sub-scopes, and the name must not be a
+    visible variable. The body is one expression; use progn for several.
     """
     name, spec, body = _DEFUN.bind(form[1:], _identity)
     if name in ctx.lists[RUN]:
@@ -630,12 +582,9 @@ def _function_form(ctx: Context, form: Form) -> Value:
 def _funcall(ctx: Context, form: Form) -> Value:
     """(funcall f args...): call the function value of ``f`` with the remaining arguments.
 
-    Flow:
-    - f = evaluate(ctx, first argument) (none -> TyllEvalError);
-    - not callable -> TyllEvalError;
-    - return f(ctx, form[1:]): the call ``(f args...)`` is passed
-      unevaluated, since the function evaluates (or not) and binds the
-      arguments itself; named arguments therefore work too.
+    The call ``(f args...)`` is passed unevaluated, since the function
+    evaluates (or not) and binds the arguments itself; named arguments
+    therefore work too.
     """
     if len(form) < 2:
         raise TyllEvalError("funcall needs a function")

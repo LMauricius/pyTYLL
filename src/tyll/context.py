@@ -82,13 +82,11 @@ class NameSet(set[Hashable]):
     __slots__ = ("predicates",)
 
     def __init__(self, entries: Iterable[object] = ()) -> None:
-        # super().__init__(); self.predicates = (); self.add(*entries)
         super().__init__()
         self.predicates: tuple[Predicate, ...] = ()
         self.add(*entries)
 
     def add(self, *entries: object) -> None:
-        # callable(e) -> self.predicates += (e,); else super().add(e).
         # Names are never callable (str, Number, tuples), so the split is exact.
         for e in entries:
             if callable(e):
@@ -111,9 +109,8 @@ class FrozenNameSet(frozenset[Hashable]):
     __slots__ = ("predicates",)
 
     def __new__(cls, entries: Iterable[object] = ()) -> FrozenNameSet:
-        # Split entries like NameSet.add: names -> frozenset.__new__(cls, keys),
-        # callables -> self.predicates (a slot assigned once, right here;
-        # frozenset immutability covers the names only).
+        # predicates is a slot assigned once, right here; frozenset
+        # immutability covers the names only.
         keys, predicates = [], []
         for e in entries:
             if callable(e):
@@ -180,15 +177,7 @@ class Context:
 
     def _lookup(self, key: Hashable, name: str) -> Definition | None:
         # Hot path (every atom and call head of a runtime): one direct loop,
-        # no getattr dispatch, no predicate call per level.
-        # ctx = self; while ctx:
-        #   blk = ctx.blocks.get(name)   # .get: never creates a list
-        #   if blk is not None and (key in blk or any predicate p(key)):
-        #       return None                         # plain for loop, no genexpr
-        #   reg = ctx.lists.get(name)
-        #   if reg is not None and (found := reg.get(key)) is not None: return found
-        #   ctx = ctx.parent
-        # return None
+        # no getattr dispatch, no genexpr; .get never creates a list.
         ctx = self
         try:
             while ctx is not None:
