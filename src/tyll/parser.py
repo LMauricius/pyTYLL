@@ -6,7 +6,7 @@ not by Python's recursion limit.
 
 from __future__ import annotations
 
-from ._lexer import ATOM, CLOSE, NEWLINE, OPEN, SEP, tokenize
+from ._lexer import ATOM, CLOSE, NEWLINE, OPEN, SEPARATOR, tokenize
 from .errors import TyllSyntaxError
 from .sexpr import SExpr
 
@@ -141,7 +141,7 @@ def parse(source: str) -> SExpr:
     - OPEN: push a frame;
     - CLOSE: mismatch or empty stack -> 11.2; finish the open entry
       (list/dict), pop, append tuple(items) to the parent as bracketed;
-    - SEP: in a tuple/top -> one-character atom; in a list ``,``/``;`` end the
+    - SEPARATOR: in a tuple/top -> one-character atom; in a list ``,``/``;`` end the
       entry and ``:`` is an atom; in a dict ``,``/``;`` end the entry and ``:``
       marks the split (second one -> 11.7);
     - NEWLINE: ends the entry in a list/dict, ignored elsewhere;
@@ -168,7 +168,7 @@ def parse(source: str) -> SExpr:
             done = frame
             frame = stack[-1]
             frame.append(tuple(done.items), True, source, done.pos)
-        elif kind == SEP:
+        elif kind == SEPARATOR:
             if frame.kind == "[" and value != ":":
                 _end_list_entry(frame, value)
             elif frame.kind == "{":

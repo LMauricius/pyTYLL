@@ -4,32 +4,44 @@ Produces tokens lazily, so memory stays independent of file size apart from the
 parsed result. Comments, spaces and line continuations produce no tokens;
 they only mark a **gap**, which the sign rule (3.6) needs.
 
-A token is a plain tuple ``(kind, value, pos)`` (cheapest Python record):
+A token is a plain tuple ``(kind, value, pos)`` (cheapest Python record).
+Kinds reuse the character classes, plus ``ATOM``:
 
 - ``ATOM``: value is a finished ``str``, ``Number``, or ``()`` for the word nil;
 - ``OPEN`` / ``CLOSE``: value is the bracket character;
-- ``SEP``: value is ``,`` ``;`` or ``:`` (the parser decides its role);
+- ``SEPARATOR``: value is ``,`` ``;`` or ``:`` (the parser decides its role);
 - ``NEWLINE``: value is ``None``.
+
+Classification is the hottest path, so ASCII uses a precomputed table and
+non-ASCII characters are classified once by Unicode category and memoized.
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Iterator
+from functools import cache
 from typing import Final
 
-from ._chars import (
-    BACKSLASH, CLOSE as _CLOSE_CHAR, HASH, NEWLINE as _NEWLINE_CHAR, OPEN as _OPEN_CHAR, OPERATOR, PUNCT,
-    QUOTE, SEPARATOR, SPACE, WORD, classify, is_closer, is_opener,
-)
 from .errors import TyllSyntaxError
 from .sexpr import Number
 
-ATOM: Final = 0
-OPEN: Final = 1
-CLOSE: Final = 2
-SEP: Final = 3
-NEWLINE: Final = 4
+# Character classes of Rules.md section 2. Small ints, so the lexer
+# dispatches with cheap int comparisons.
+WORD: Final = 0       # letters, digits, . _ ' and other non-ASCII (escapes handled by the lexer)
+OPERATOR: Final = 1   # ! $ % & * + - / < = > ? @ ^ | ~ ` and non-ASCII Sm
+PUNCT: Final = 2      # non-ASCII P* (Pc Pd Ps Pe Pi Pf Po), one atom per character
+SPACE: Final = 3      # space, tab
+NEWLINE: Final = 4    # LF and CR (the lexer accepts CR only before LF)
+OPEN: Final = 5       # ( [ {
+CLOSE: Final = 6      # ) ] }
+SEPARATOR: Final = 7  # , ; :
+QUOTE: Final = 8      # "
+BACKSLASH: Final = 9  # \
+HASH: Final = 10      # #
+FORBIDDEN: Final = 11 # Cc (except tab, LF, CR), Cf, Z* except space
+ATOM: Final = 12      # token kind only, never a character class
 
 Token = tuple[int, "str | Number | tuple[()] | None", int]
 
@@ -53,9 +65,68 @@ _NORMAL_STOP: Final = re.compile(r'["\\\n]')
 # Utilities
 # ============================================================================
 
-def _error(message: str, src: str, pos: int, rule: str) -> TyllSyntaxError:
-    """Why: every raise site needs the same four arguments; keeps them one line."""
-    return TyllSyntaxError(message, src, pos, rule)
+def _ascii_table() -> tuple[int, ...]:
+    """Build the ASCII table once at import.
+
+    Why a function: keeps the temporary list and loop names out of the module.
+    Everything not listed (other control characters, DEL) is FORBIDDEN.
+    """
+    table = [FORBIDDEN] * 128
+    for chars, cls in (
+        ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._'", WORD),
+        ("!$%&*+-/<=>?@^|~`", OPERATOR),
+        (" \t", SPACE),
+        ("\n\r", NEWLINE),
+        ("([{", OPEN),
+        (")]}", CLOSE),
+        (",;:", SEPARATOR),
+        ('"', QUOTE),
+        ("\\", BACKSLASH),
+        ("#", HASH),
+    ):
+        for c in chars:
+            table[ord(c)] = cls
+    return tuple(table)
+
+
+# 128 entries indexed by ord(c).
+_ASCII: Final[tuple[int, ...]] = _ascii_table()
+
+
+@cache
+def _classify_unicode(c: str) -> int:
+    """Classify one non-ASCII character by its Unicode category.
+
+    Why separate and memoized: ``unicodedata.category`` is comparatively slow,
+    while real files reuse a handful of non-ASCII characters.
+    Mapping: Sm -> OPERATOR; P* -> PUNCT; Cc, Cf, Z* -> FORBIDDEN; else WORD.
+    Note: non-ASCII Sc/Sk are WORD (only ASCII $ ^ ` are operators).
+    """
+    cat = unicodedata.category(c)
+    if cat == "Sm":
+        return OPERATOR
+    if cat[0] == "P":
+        return PUNCT
+    if cat in ("Cc", "Cf") or cat[0] == "Z":
+        return FORBIDDEN
+    return WORD
+
+
+def classify(c: str) -> int:
+    """Class of one character outside strings and comments."""
+    # ASCII table hit, else _classify_unicode.
+    o = ord(c)
+    return _ASCII[o] if o < 128 else _classify_unicode(c)
+
+
+def is_opener(c: str) -> bool:
+    """Block comment opener (5.1): | ( [ { or Unicode Ps/Pi."""
+    return c in "|([{" if c < "\x80" else unicodedata.category(c) in ("Ps", "Pi")
+
+
+def is_closer(c: str) -> bool:
+    """Block comment closer (5.1): | ) ] } or Unicode Pe/Pf."""
+    return c in "|)]}" if c < "\x80" else unicodedata.category(c) in ("Pe", "Pf")
 
 
 def _newline_at(src: str, pos: int) -> int:
@@ -80,7 +151,7 @@ def _flush(pending: bytearray, out: list[str], src: str, pos: int) -> None:
         try:
             out.append(pending.decode("utf-8"))
         except UnicodeDecodeError:
-            raise _error("invalid UTF-8 in \\x escapes", src, pos, "11.6") from None
+            raise TyllSyntaxError("invalid UTF-8 in \\x escapes", src, pos, "11.6") from None
         pending.clear()
 
 
@@ -101,20 +172,20 @@ def _decode_escape(src: str, pos: int, out: list[str], pending: bytearray) -> in
         digits = src[pos + 2:end]
         # Explicit digit test: int(_, 16) would accept "_", "+" and spaces.
         if len(digits) != end - pos - 2 or not _HEX_DIGITS.issuperset(digits):
-            raise _error(f"\\{c} needs {end - pos - 2} hex digits", src, pos, "11.6")
+            raise TyllSyntaxError(f"\\{c} needs {end - pos - 2} hex digits", src, pos, "11.6")
         code = int(digits, 16)
         if c == "x":
             pending.append(code)
             return end
         if code > 0x10FFFF:
-            raise _error("code point above 0x10FFFF", src, pos, "11.6")
+            raise TyllSyntaxError("code point above 0x10FFFF", src, pos, "11.6")
         ch = chr(code)
     elif c in _SIMPLE_ESCAPES:
         ch, end = _SIMPLE_ESCAPES[c], pos + 2
     elif c in _PUNCT_ESCAPES:
         ch, end = c, pos + 2
     else:
-        raise _error(f"invalid escape sequence \\{c}", src, pos, "11.6")
+        raise TyllSyntaxError(f"invalid escape sequence \\{c}", src, pos, "11.6")
     _flush(pending, out, src, pos)
     out.append(ch)
     return end
@@ -242,7 +313,7 @@ def _scan_normal_string(src: str, pos: int) -> tuple[str, int]:
         pos = m.start()
         c = src[pos]
         if c == "\n":
-            raise _error("newline inside a normal string", src, pos, "11.4")
+            raise TyllSyntaxError("newline inside a normal string", src, pos, "11.4")
         if seg < pos:
             _flush(pending, out, src, seg)
             out.append(src[seg:pos])
@@ -250,9 +321,9 @@ def _scan_normal_string(src: str, pos: int) -> tuple[str, int]:
             _flush(pending, out, src, pos)
             return "".join(out), pos + 1
         if _newline_at(src, pos + 1):
-            raise _error("line continuation inside a normal string", src, pos, "11.4")
+            raise TyllSyntaxError("line continuation inside a normal string", src, pos, "11.4")
         pos = seg = _decode_escape(src, pos, out, pending)
-    raise _error("unterminated string", src, start, "11.3")
+    raise TyllSyntaxError("unterminated string", src, start, "11.3")
 
 
 def _scan_raw_string(src: str, pos: int) -> tuple[str, int]:
@@ -291,9 +362,9 @@ def _scan_raw_string(src: str, pos: int) -> tuple[str, int]:
         elif text_end - line <= width and not src[line:text_end].strip(" \t"):
             lines.append("")
         else:
-            raise _error("raw string line with wrong indentation", src, line, "11.5")
+            raise TyllSyntaxError("raw string line with wrong indentation", src, line, "11.5")
         line = eol + 1
-    raise _error("unterminated raw string", src, pos, "11.3")
+    raise TyllSyntaxError("unterminated raw string", src, pos, "11.3")
 
 
 def _skip_block_comment(src: str, pos: int) -> int:
@@ -320,7 +391,7 @@ def _skip_block_comment(src: str, pos: int) -> int:
             done = j + 2
         else:
             done = j + 1
-    raise _error("unterminated block comment", src, pos, "11.3")
+    raise TyllSyntaxError("unterminated block comment", src, pos, "11.3")
 
 
 # ============================================================================
@@ -330,7 +401,7 @@ def _skip_block_comment(src: str, pos: int) -> int:
 def tokenize(src: str) -> Iterator[Token]:
     """Yield the tokens of ``src``.
 
-    Main loop, dispatching on _chars.classify(src[pos]); ``gap`` is True at the
+    Main loop, dispatching on classify(src[pos]); ``gap`` is True at the
     start and after spaces, newlines, comments, continuations, opening brackets
     and separators (3.6):
     - SPACE: skip the run, gap.
@@ -367,23 +438,23 @@ def tokenize(src: str) -> Iterator[Token]:
             while pos < n and src[pos] in " \t":
                 pos += 1
             gap = True
-        elif k == _OPEN_CHAR:
+        elif k == OPEN:
             yield OPEN, c, pos
             pos += 1
             gap = True
-        elif k == _CLOSE_CHAR:
+        elif k == CLOSE:
             yield CLOSE, c, pos
             pos += 1
             gap = False
-        elif k == _NEWLINE_CHAR:
+        elif k == NEWLINE:
             width = _newline_at(src, pos)
             if not width:
-                raise _error("CR not followed by LF", src, pos, "11.9")
+                raise TyllSyntaxError("CR not followed by LF", src, pos, "11.9")
             yield NEWLINE, None, pos
             pos += width
             gap = True
         elif k == SEPARATOR:
-            yield SEP, c, pos
+            yield SEPARATOR, c, pos
             pos += 1
             gap = True
         elif k == OPERATOR:
@@ -432,4 +503,4 @@ def tokenize(src: str) -> Iterator[Token]:
                 yield ATOM, value, pos
                 pos, gap = end, False
         else:  # FORBIDDEN
-            raise _error(f"forbidden character U+{ord(c):04X}", src, pos, "11.9")
+            raise TyllSyntaxError(f"forbidden character U+{ord(c):04X}", src, pos, "11.9")
