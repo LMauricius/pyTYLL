@@ -81,7 +81,7 @@ def test_one_expression():
 
 def test_two_expressions_error():
     e = error("a b", "11.1")
-    assert (e.line, e.column, e.pos) == (1, 3, 2)
+    assert (e.lineno, e.colno, e.pos, e.msg) == (1, 3, 2, "more than one top-level expression")
     error("(a)(b)", "11.1")
     error("a,", "11.1")
 
@@ -360,7 +360,7 @@ def test_dictionary_errors():
     error("{,}", "11.8")
     error("{a b}", "11.7")
     e = error("{time: 12:30}", "11.7")
-    assert e.column == 10
+    assert e.colno == 10
     error("{a: b;}", "11.7")
 
 
