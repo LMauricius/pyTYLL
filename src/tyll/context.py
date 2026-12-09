@@ -18,8 +18,7 @@ Expansions live in named lists (``ctx.expansions["global"]``), selected per
 call like evaluators. Requested lists are tried in priority order; the first
 one with a visible match wins.
 
-Names are S-expressions, not only ``str``: ``(a b)`` built by ``tuple`` and
-``[a b]`` built by a list-making ``tuple_factory`` name the same thing.
+Names are hashable S-expressions, not only ``str``: ``(a b)`` names a thing too.
 
 Items are not required to be S-expressions. Anything that is not a name or a
 tuple with a registered head passes through to the processor untouched.
@@ -64,65 +63,6 @@ Predicate: TypeAlias = "Callable[[Hashable], bool]"
 # Utilities
 # ============================================================================
 
-_NOT_A_NAME = object()
-
-
-def name_key(x: object) -> Hashable:
-    """Turn an S-expression into a hashable registry key, or ``_NOT_A_NAME``.
-
-    Why: names are S-expressions, and tuples may be any iterable (lists from a
-    custom ``tuple_factory`` are unhashable, and ``[a] != (a,)`` in Python).
-    Normalizing every tuple to a Python ``tuple`` gives one key per name.
-    Public, because registries and block sets are plain dicts/sets keyed by it.
-
-    Fast path: ``str`` and ``Number`` (frozen dataclass) are their own key.
-    Anything else that is not an iterable (an arbitrary run() item) is
-    ``_NOT_A_NAME``, so it never matches and simply passes through.
-
-    Iterative with an explicit stack, because heads come from input data and
-    may be nested arbitrarily deep (same reason the parser is iterative).
-    A nested non-S-expression element also yields ``_NOT_A_NAME``.
-    A self-containing iterable never terminates (S-expressions are trees).
-    """
-    if isinstance(x, (str, Number)):
-        return x
-    if not isinstance(x, Iterable):
-        return _NOT_A_NAME
-
-    # Post-order walk. Each frame is (iterator over a tuple's elements, keys of
-    # its finished elements); a frame becomes tuple(keys) when exhausted.
-    stack = [(iter(x), [])]
-    while True:
-        it, keys = stack[-1]
-        for child in it:
-            if isinstance(child, (str, Number)):
-                keys.append(child)
-            elif isinstance(child, Iterable):
-                # Descend; this frame resumes from `it` afterwards.
-                stack.append((iter(child), []))
-                break
-            else:
-                return _NOT_A_NAME
-        else:
-            stack.pop()
-            key = tuple(keys)
-            if not stack:
-                return key
-            stack[-1][1].append(key)
-
-
-def _strict_key(name: object) -> Hashable:
-    """``name_key`` that raises ``TypeError`` for a non-S-expression name.
-
-    Why: registering such a name would store the shared ``_NOT_A_NAME``
-    sentinel as a key, silently aliasing every bad name.
-    """
-    key = name_key(name)
-    if key is _NOT_A_NAME:
-        raise TypeError(f"not an S-expression name: {reprlib.repr(name)}")
-    return key
-
-
 def _keys(items: Iterable[str]) -> tuple[str, ...]:
     """Materialize ``run``'s ``expand``/``evaluators`` arguments.
 
@@ -138,26 +78,15 @@ def _keys(items: Iterable[str]) -> tuple[str, ...]:
 def _split(item: object) -> tuple[Hashable, Iterator[SExpr]] | None:
     """Split a call candidate into (head key, iterator over the arguments).
 
-    Why: function calls need the head's key and the rest of the tuple; one
+    Why: function calls need the head and the rest of the tuple; one
     iterator gives both without copying the arguments.
 
-    None for atoms (``str``/``Number`` first, since ``str`` is iterable), nil,
-    non-iterables, and heads that are not names.
-
-    A one-shot iterator (``iter(item) is item``) is never a call: reading its
-    head would consume it before the processor gets it. Re-iterable items are
-    safe to inspect; an evaluator that consumes its arguments' items must hand
-    the processor something re-iterable itself.
+    None for anything but a non-empty tuple.
     """
-    if isinstance(item, (str, Number)) or not isinstance(item, Iterable):
+    if not isinstance(item, tuple) or not item:
         return None
     it = iter(item)
-    if it is item:
-        return None
-    for head in it:
-        key = name_key(head)
-        return None if key is _NOT_A_NAME else (key, it)
-    return None  # nil
+    return next(it), it
 
 
 _NO_ARGS: Iterator[Any] = iter(())  # exhausted forever, so one shared instance is safe
@@ -208,19 +137,17 @@ class Function:
 # ============================================================================
 
 class Registry(dict[Hashable, T]):
-    """Expansions or functions of one list: a plain ``dict`` keyed by ``name_key(item.name)``.
+    """Expansions or functions of one list: a plain ``dict`` keyed by ``item.name``.
 
     Adds only insertion by item: ``reg += item`` / ``reg.add(*items)`` (a
-    same-name item replaces the old one). Every other ``dict`` operation takes
-    a key; for ``str``/``Number`` names the key is the name itself
-    (``reg["print"]``), other names go through ``name_key``.
+    same-name item replaces the old one).
     """
 
     __slots__ = ()
 
     def add(self, *items: T) -> None:
         for item in items:
-            self[_strict_key(item.name)] = item
+            self[item.name] = item
 
     def __iadd__(self, item: T) -> Registry[T]:
         self.add(item)
@@ -228,11 +155,10 @@ class Registry(dict[Hashable, T]):
 
 
 class NameSet(set[Hashable]):
-    """Blocked names of one context: a plain ``set`` of ``name_key`` keys, plus predicates.
+    """Blocked names of one context: a plain ``set`` of names, plus predicates.
 
-    ``add(*entries)`` and ``names += entry`` take names (normalized) or
-    predicates (any callable; stored in ``predicates``). Other ``set``
-    operations take keys, like ``Registry``.
+    ``add(*entries)`` and ``names += entry`` take names or predicates (any
+    callable; stored in ``predicates``).
 
     ``predicates`` is a tuple, rebuilt on add (rare), so lookups iterate it
     without copying and an empty one costs a single falsy test.
@@ -247,13 +173,13 @@ class NameSet(set[Hashable]):
         self.add(*entries)
 
     def add(self, *entries: object) -> None:
-        # callable(e) -> self.predicates += (e,); else super().add(_strict_key(e)).
-        # Names are never callable (str, Number, iterables), so the split is exact.
+        # callable(e) -> self.predicates += (e,); else super().add(e).
+        # Names are never callable (str, Number, tuples), so the split is exact.
         for e in entries:
             if callable(e):
                 self.predicates += (e,)
             else:
-                super().add(_strict_key(e))
+                super().add(e)
 
     def __iadd__(self, entry: object) -> NameSet:
         self.add(entry)
@@ -278,7 +204,7 @@ class FrozenNameSet(frozenset[Hashable]):
             if callable(e):
                 predicates.append(e)
             else:
-                keys.append(_strict_key(e))
+                keys.append(e)
         self = frozenset.__new__(cls, keys)
         self.predicates = tuple(predicates)
         return self
@@ -403,29 +329,29 @@ class Context:
 
     def expansion(self, name: object, lists: Iterable[str] = ("global",)) -> Expansion | None:
         """The visible expansion for ``name`` in the first list (priority order) that has one."""
-        # key = name_key(name); for each list: found = self._lookup_expansion(key, list)
-        # -> return the first non-None.
-        key = name_key(name)
+        # for each list: found = self._lookup_expansion(name, list) -> return the first non-None.
         for list_name in _keys(lists):
-            if (found := self._lookup_expansion(key, list_name)) is not None:
+            if (found := self._lookup_expansion(name, list_name)) is not None:
                 return found
         return None
 
     def function(self, name: object) -> Function | None:
         """The visible function for ``name``, or None."""
         # Same walk as _lookup_expansion over functions/block_functions.
-        key = name_key(name)
         ctx = self
-        while ctx is not None:
-            blk = ctx.block_functions
-            if key in blk:
-                return None
-            for p in blk.predicates:
-                if p(key):
+        try:
+            while ctx is not None:
+                blk = ctx.block_functions
+                if name in blk:
                     return None
-            if (found := ctx.functions.get(key)) is not None:
-                return found
-            ctx = ctx._parent
+                for p in blk.predicates:
+                    if p(name):
+                        return None
+                if (found := ctx.functions.get(name)) is not None:
+                    return found
+                ctx = ctx._parent
+        except TypeError:  # an unhashable name is never registered
+            pass
         return None
 
     def _lookup_expansion(self, key: Hashable, name: str) -> Expansion | None:
@@ -439,20 +365,22 @@ class Context:
         #   if reg is not None and (found := reg.get(key)) is not None: return found
         #   ctx = ctx._parent
         # return None
-        # _NOT_A_NAME is a valid miss key: never registered, so it never matches.
         ctx = self
-        while ctx is not None:
-            blk = ctx.block_expansions.get(name)
-            if blk is not None:
-                if key in blk:
-                    return None
-                for p in blk.predicates:
-                    if p(key):
+        try:
+            while ctx is not None:
+                blk = ctx.block_expansions.get(name)
+                if blk is not None:
+                    if key in blk:
                         return None
-            reg = ctx.expansions.get(name)
-            if reg is not None and (found := reg.get(key)) is not None:
-                return found
-            ctx = ctx._parent
+                    for p in blk.predicates:
+                        if p(key):
+                            return None
+                reg = ctx.expansions.get(name)
+                if reg is not None and (found := reg.get(key)) is not None:
+                    return found
+                ctx = ctx._parent
+        except TypeError:  # an unhashable key is never registered
+            pass
         return None
 
     # ------------------------------------------------------------------------

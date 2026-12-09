@@ -3,14 +3,9 @@
 An S-expression (``SExpr``) is either:
 
 - an **atom**: a ``str``, a ``Number`` (``Integer`` or ``Real``), or nil;
-- a **tuple**: any non-``str`` iterable of S-expressions. The parser builds
-  Python ``tuple`` objects by default (see ``parse(tuple_factory=...)``).
+- a **tuple**: a Python ``tuple`` of S-expressions.
 
-**nil** is the empty tuple and also an atom. The canonical nil is ``NIL = ()``;
-any empty sized iterable counts as nil.
-
-``str`` is iterable in Python, so it must always be tested first: a ``str`` is
-an atom, never a tuple of characters.
+**nil** is the empty tuple ``NIL = ()`` and also an atom.
 
 This module holds no parsing logic, so evaluators, interpreters and expanders
 can depend on it alone.
@@ -18,7 +13,6 @@ can depend on it alone.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sized
 from dataclasses import dataclass
 from math import copysign, inf, log2
 from typing import Final, TypeAlias
@@ -133,24 +127,19 @@ class Real(Number):
 NIL: Final[tuple[()]] = ()
 
 Atom: TypeAlias = "str | Number"
-SExpr: TypeAlias = "str | Number | Iterable[SExpr]"
+SExpr: TypeAlias = "str | Number | tuple[SExpr, ...]"
 
 
 def is_atom(x: SExpr) -> bool:
     """True for strings, numbers and nil."""
-    # str/Number first (str is iterable), then nil.
-    return isinstance(x, (str, Number)) or is_nil(x)
+    return isinstance(x, (str, Number)) or x == ()
 
 
 def is_tuple(x: SExpr) -> bool:
-    """True for every non-``str`` iterable, including nil."""
-    return not isinstance(x, str) and isinstance(x, Iterable)
+    """True for every tuple, including nil."""
+    return isinstance(x, tuple)
 
 
 def is_nil(x: SExpr) -> bool:
-    """True for an empty sized non-``str`` iterable.
-
-    An unsized iterable (a generator) is never reported as nil, since testing
-    it would consume it.
-    """
-    return not isinstance(x, str) and isinstance(x, Iterable) and isinstance(x, Sized) and not len(x)
+    """True for the empty tuple."""
+    return x == ()

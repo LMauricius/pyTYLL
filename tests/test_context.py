@@ -3,8 +3,7 @@ from types import MappingProxyType
 import pytest
 
 from tyll import (
-    Context, Expansion, FrozenNameSet, Function, Integer, Lists, NameSet, Number, Real, Registry, TyllEvalError,
-    name_key,
+    Context, Expansion, FrozenNameSet, Function, Integer, Lists, NameSet, Number, Registry, TyllEvalError,
 )
 
 # ============================================================================
@@ -29,43 +28,12 @@ def const(*out):
 
 
 # ============================================================================
-# name_key
-# ============================================================================
-
-def test_name_key_atoms_are_their_own_key():
-    n = Integer(1, 10, 0)
-    assert name_key("a") == "a"
-    assert name_key(n) is n
-
-
-def test_name_key_lists_and_tuples_match():
-    assert name_key(["a", ["b", []]]) == name_key(("a", ("b", ()))) == ("a", ("b", ()))
-
-
-def test_name_key_number_class_is_part_of_the_key():
-    assert name_key(Integer(1, 10, 0)) != name_key(Real(1, 10, 0))
-
-
-def test_name_key_deep_nesting_is_iterative():
-    x = ()
-    for _ in range(100_000):
-        x = (x,)
-    assert hash(name_key(x)) == hash(x)
-
-
-def test_name_key_rejects_non_sexpr():
-    bad = name_key(object())
-    assert name_key(("a", (object(),))) is bad
-    assert name_key(1) is bad
-
-
-# ============================================================================
 # Collections
 # ============================================================================
 
 def test_registry_add_and_iadd():
     ctx = Context()
-    f, g = Function("f", {}), Function(["g", "h"], {})
+    f, g = Function("f", {}), Function(("g", "h"), {})
     ctx.functions += f
     ctx.functions.add(g)
     assert ctx.functions["f"] is f
@@ -75,14 +43,14 @@ def test_registry_add_and_iadd():
 
 def test_registry_rejects_bad_name():
     with pytest.raises(TypeError):
-        Context().functions.add(Function(object(), {}))
+        Context().functions.add(Function(["g"], {}))
 
 
 def test_nameset_normalizes_and_splits_predicates():
     def pred(key):
         return False
 
-    names = NameSet([["a", "b"], pred])
+    names = NameSet([("a", "b"), pred])
     names.add("c", Integer(2, 10, 0))
     names += "d"
     assert names == {("a", "b"), "c", Integer(2, 10, 0), "d"}
@@ -93,7 +61,7 @@ def test_frozen_nameset():
     def pred(key):
         return False
 
-    names = FrozenNameSet(["a", ["b"], pred])
+    names = FrozenNameSet(["a", ("b",), pred])
     assert names == {"a", ("b",)} and names.predicates == (pred,)
     assert FrozenNameSet().predicates == ()
     with pytest.raises(AttributeError):
@@ -255,10 +223,10 @@ def test_expand_uses_requested_lists():
     assert list(ctx.expand(["x"])) == ["x"]
 
 
-def test_expand_matches_list_built_names():
+def test_unhashable_heads_never_match():
     ctx = Context()
     ctx.expansions["global"] += Expansion(("a", "b"), const("hit"))
-    assert list(ctx.expand([[["a", "b"], 1]])) == ["hit"]
+    assert list(ctx.expand([(["a", "b"], 1)])) == [(["a", "b"], 1)]
 
 
 def test_expand_depth_limit():

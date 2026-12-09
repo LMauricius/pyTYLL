@@ -7,7 +7,7 @@ they only mark a **gap**, which the sign rule (3.6) needs.
 A token is a plain tuple ``(kind, value, pos)`` (cheapest Python record):
 
 - ``ATOM``: value is a finished ``str`` or ``Number``, or ``None`` for the word nil
-  (the parser turns it into ``tuple_factory([])``);
+  (the parser turns it into ``()``);
 - ``OPEN`` / ``CLOSE``: value is the bracket character;
 - ``SEP``: value is ``,`` ``;`` or ``:`` (the parser decides its role);
 - ``NEWLINE``: value is ``None``.

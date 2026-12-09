@@ -6,10 +6,10 @@ Parses TYLL text into S-expressions: ``str`` and ``Number`` atoms, and tuples
 
 from .context import (
     Context, Evaluator, Expander, Expansion, FrozenNameSet, Function, Hook, Lists, NameSet, Predicate,
-    Processor, Registry, name_key,
+    Processor, Registry,
 )
 from .errors import TyllError, TyllEvalError, TyllSyntaxError
-from .parser import TupleFactory, parse
+from .parser import parse
 from .sexpr import NIL, Atom, Integer, Number, Real, SExpr, is_atom, is_nil, is_tuple
 
 __all__ = [
@@ -31,13 +31,11 @@ __all__ = [
     "Real",
     "Registry",
     "SExpr",
-    "TupleFactory",
     "TyllError",
     "TyllEvalError",
     "TyllSyntaxError",
     "is_atom",
     "is_nil",
     "is_tuple",
-    "name_key",
     "parse",
 ]

@@ -46,15 +46,15 @@ quantity, ``/`` keeps or cancels them; compound units are not supported.
 from __future__ import annotations
 
 import reprlib
-from collections.abc import Callable, Iterable, Iterator, Sequence, Sized
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from math import isfinite
 from types import MappingProxyType
 from typing import TypeAlias
 
-from .context import Context, Evaluator, Expansion, FrozenNameSet, Function, name_key
+from .context import Context, Evaluator, Expansion, FrozenNameSet, Function
 from .errors import TyllEvalError
-from .sexpr import NIL, Integer, Number, Real, SExpr, is_nil
+from .sexpr import NIL, Integer, Number, Real, SExpr
 
 RUN = "run"        # evaluator key of every function defined here
 VARS = "vars"      # expansion list holding the variables
@@ -232,8 +232,7 @@ def _number(v: int | float, suffix: str) -> Number:
 
 def _truthy(x: Value) -> bool:
     """Why: nil is the only false value; atoms and functions are true."""
-    # str/Number/Function -> True; else not is_nil(x) (is_nil: stub in sexpr.py).
-    return isinstance(x, (str, Number, Function)) or not is_nil(x)
+    return x != ()
 
 
 def _bool(b: bool) -> SExpr:
@@ -275,11 +274,11 @@ def _strict(name: str, fn: Callable[..., Value], params: str | None = None) -> F
     bodies free of evaluation and binding code.
 
     - ``params`` None: variadic, ``fn(values)`` gets the list of values.
-    - ``params`` "a b": ``_function`` with ``Params.parse(params.split())``
+    - ``params`` "a b": ``_function`` with ``Params.parse(tuple(params.split()))``
       (so named arguments work for built-ins too), then ``fn(*values)``.
     """
     # params None -> Function(name, {RUN: lambda ctx, args: fn([evaluate(ctx, a) for a in args])})
-    # else -> _function(name, Params.parse(params.split()), lambda ctx, vs: fn(*vs))
+    # else -> _function(name, Params.parse(tuple(params.split())), lambda ctx, vs: fn(*vs))
     def apply(values: list[Value]) -> Value:
         # Huge exact numbers (int -> float conversion, Integer.value) overflow
         # inside the plain functions; report them like any other bad input.
@@ -290,7 +289,7 @@ def _strict(name: str, fn: Callable[..., Value], params: str | None = None) -> F
 
     if params is None:
         return Function(name, {RUN: lambda ctx, args: apply([evaluate(ctx, a) for a in args])})
-    return _function(name, Params.parse(params.split()), lambda ctx, vs: apply(vs))
+    return _function(name, Params.parse(tuple(params.split())), lambda ctx, vs: apply(vs))
 
 
 # ============================================================================
@@ -306,9 +305,8 @@ def evaluate(ctx: Context, expr: Value) -> Value:
       block; at a user root it simply misses);
       None -> expr; type(exp) is _Variable -> exp.value;
       else (a macro) -> _expanded(ctx, expr);
-    - _split-like head read: it = iter(expr); head = next(it, sentinel)
-      (one-shot iterators are consumed: values from the parser are tuples);
-      not an Iterable (a Function value, a foreign item) or empty -> expr;
+    - not a tuple (a Function value, a foreign item) or nil -> expr;
+      head = expr[0];
     - ctx.expansion(head, _MACROS) visible -> _expanded(ctx, expr);
       (fast path: no generator unless a macro matches)
     - return _call(ctx, expr, head, it).
@@ -321,12 +319,10 @@ def evaluate(ctx: Context, expr: Value) -> Value:
         if exp is None:
             return expr
         return exp.value if type(exp) is _Variable else _expanded(ctx, expr)
-    if not isinstance(expr, Iterable):
+    if not isinstance(expr, tuple) or not expr:
         return expr
     it = iter(expr)
-    head = next(it, _UNSET)
-    if head is _UNSET:
-        return expr
+    head = next(it)
     if ctx.expansion(head, _MACROS) is not None:
         return _expanded(ctx, expr)
     return _call(ctx, expr, head, it)
@@ -358,10 +354,9 @@ def _expanded(ctx: Context, expr: Value) -> Value:
         if isinstance(x, (str, Number)):
             var = ctx.expansion(x, (VARS,))
             result = var.value if type(var) is _Variable else x
-        elif isinstance(x, Iterable):
+        elif isinstance(x, tuple) and x:
             it = iter(x)
-            head = next(it, _UNSET)
-            result = x if head is _UNSET else _call(ctx, x, head, it)
+            result = _call(ctx, x, next(it), it)
         else:
             result = x
     return result
@@ -410,14 +405,14 @@ class Params:
         ``args: x y`` reads as ``(args (x y))``, ``args: x`` as ``(args x)``.
         Every name must be a ``str``; duplicates are a TyllEvalError.
         """
-        # str -> (spec,); Number/Function -> error; iterable -> tuple(spec),
+        # str -> (spec,); tuple -> spec; else error;
         # check each is str and unique; index = {n: i for i, n in enumerate(names)}.
         if isinstance(spec, str):
             names: tuple[str, ...] = (spec,)
-        elif isinstance(spec, (Number, Function)) or not isinstance(spec, Iterable):
-            raise TyllEvalError(f"bad parameter list: {reprlib.repr(spec)}")
+        elif isinstance(spec, tuple):
+            names = spec
         else:
-            names = tuple(spec)
+            raise TyllEvalError(f"bad parameter list: {reprlib.repr(spec)}")
         for n in names:
             if not isinstance(n, str):
                 raise TyllEvalError(f"parameter name is not a string: {reprlib.repr(n)}")
@@ -435,9 +430,7 @@ class Params:
         Flow:
         - out = [_UNSET] * len(names); pos = 0;
         - for each arg:
-          - named: a non-str Sequence of len 2 whose [0] is a str in index
-            (Sequence test first: no allocation per argument; another
-            iterable is materialized with tuple() only if Sized and len 2)
+          - named: a 2-tuple whose [0] is a str in index
             -> slot = index[arg[0]], expr = arg[1];
           - else positional: slot = pos; pos += 1; slot >= len -> TyllEvalError
             (too many arguments); expr = arg;
@@ -450,16 +443,8 @@ class Params:
         out: list[Value] = [_UNSET] * n
         pos = bound = 0
         for arg in args:
-            # Named argument test: Sequence first (no allocation); another
-            # sized iterable of length 2 is materialized.
-            pair = None
-            if isinstance(arg, Sequence):
-                if not isinstance(arg, str) and len(arg) == 2:
-                    pair = arg
-            elif isinstance(arg, Sized) and isinstance(arg, Iterable) and len(arg) == 2:
-                pair = tuple(arg)
-            if pair is not None and isinstance(key := pair[0], str) and key in index:
-                slot, expr = index[key], pair[1]
+            if isinstance(arg, tuple) and len(arg) == 2 and isinstance(key := arg[0], str) and key in index:
+                slot, expr = index[key], arg[1]
             else:
                 if pos >= n:
                     raise TyllEvalError(f"too many arguments, expected {n}: {reprlib.repr(arg)}")
@@ -513,13 +498,10 @@ def _cond(ctx: Context, args: Iterator[SExpr]) -> Value:
     2-tuple raises.
     """
     for clause in args:
-        if isinstance(clause, (str, Number)) or not isinstance(clause, Iterable):
+        if not isinstance(clause, tuple) or len(clause) != 2:
             raise TyllEvalError(f"cond clause is not a (test expr) pair: {reprlib.repr(clause)}")
-        c = tuple(clause)
-        if len(c) != 2:
-            raise TyllEvalError(f"cond clause is not a (test expr) pair: {reprlib.repr(clause)}")
-        if _truthy(evaluate(ctx, c[0])):
-            return evaluate(ctx, c[1])
+        if _truthy(evaluate(ctx, clause[0])):
+            return evaluate(ctx, clause[1])
     return NIL
 
 
@@ -556,7 +538,7 @@ def _let(ctx: Context, args: Iterator[SExpr]) -> Value:
     - return evaluate(_scope(ctx, names, values), body).
     """
     spec, body = _LET.bind(args, _identity)
-    if isinstance(spec, (str, Number)) or not isinstance(spec, Iterable):
+    if not isinstance(spec, tuple):
         raise TyllEvalError(f"let bindings must be a tuple: {reprlib.repr(spec)}")
 
     # Bindings: (name expr) or a bare name (nil, not evaluated).
@@ -567,11 +549,10 @@ def _let(ctx: Context, args: Iterator[SExpr]) -> Value:
             names.append(b)
             exprs.append(None)
             continue
-        pair = tuple(b) if not isinstance(b, Number) and isinstance(b, Iterable) else ()
-        if len(pair) != 2 or not isinstance(pair[0], str):
+        if not isinstance(b, tuple) or len(b) != 2 or not isinstance(b[0], str):
             raise TyllEvalError(f"bad let binding: {reprlib.repr(b)}")
-        names.append(pair[0])
-        exprs.append(pair[1])
+        names.append(b[0])
+        exprs.append(b[1])
     if len(set(names)) != len(names):
         raise TyllEvalError(f"duplicate let names: {names!r}")
     _check_not_function(ctx, names)
@@ -663,7 +644,7 @@ def _defun(ctx: Context, args: Iterator[SExpr]) -> Value:
     The body is one expression; use progn for several.
     """
     name, spec, body = _DEFUN.bind(args, _identity)
-    if name_key(name) in ctx.functions:
+    if name in ctx.functions:
         raise TyllEvalError(f"function {reprlib.repr(name)} already defined in this scope")
     if type(ctx.expansion(name, (VARS,))) is _Variable:
         raise TyllEvalError(f"function name {reprlib.repr(name)} is a visible variable")
@@ -805,7 +786,7 @@ def _equal(x: Value, y: Value) -> Value:
             return 0
         if isinstance(v, Function):
             return 2
-        if isinstance(v, Iterable):
+        if isinstance(v, tuple):
             return 1
         raise TyllEvalError(f"equal of a non-S-expression: {reprlib.repr(v)}")
 
@@ -821,39 +802,36 @@ def _equal(x: Value, y: Value) -> Value:
             if a != b:
                 return NIL
             continue
-        ta, tb = tuple(a), tuple(b)
-        if len(ta) != len(tb):
+        if len(a) != len(b):
             return NIL
-        stack.extend(zip(ta, tb))
+        stack.extend(zip(a, b))
     return TRUE
 
 
 def _cons(head: Value, tail: Value) -> Value:
     """(cons x (a b)) -> (x a b); a tail that is not a tuple raises (no dotted pairs)."""
-    if isinstance(tail, (str, Number)) or not isinstance(tail, Iterable):
+    if not isinstance(tail, tuple):
         raise TyllEvalError(f"cons tail is not a tuple: {reprlib.repr(tail)}")
     return (head, *tail)
 
 
 def _car(x: Value) -> Value:
     """(car (a b)) -> a; (car nil) -> nil; an atom or Function raises."""
-    if isinstance(x, (str, Number)) or not isinstance(x, Iterable):
+    if not isinstance(x, tuple):
         raise TyllEvalError(f"car of a non-tuple: {reprlib.repr(x)}")
-    for v in x:
-        return v
-    return NIL
+    return x[0] if x else NIL
 
 
 def _cdr(x: Value) -> Value:
     """(cdr (a b)) -> (b); (cdr nil) -> nil; an atom or Function raises."""
-    if isinstance(x, (str, Number)) or not isinstance(x, Iterable):
+    if not isinstance(x, tuple):
         raise TyllEvalError(f"cdr of a non-tuple: {reprlib.repr(x)}")
-    return tuple(x)[1:]
+    return x[1:]
 
 
 def _atom(x: Value) -> Value:
     """(atom x) -> t unless x is a non-empty tuple (CL: nil and functions are atoms)."""
-    return _bool(isinstance(x, (str, Number)) or not isinstance(x, Iterable) or is_nil(x))
+    return _bool(not isinstance(x, tuple) or not x)
 
 
 # ============================================================================

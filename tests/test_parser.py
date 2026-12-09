@@ -65,11 +65,9 @@ def test_real_value_near_float_limits():
 
 
 def test_predicates():
-    assert is_atom("a") and is_atom(I(1)) and is_atom(()) and is_atom([])
-    assert not is_atom(("a",))
-    assert is_tuple(()) and is_tuple(["a"]) and not is_tuple("ab") and not is_tuple(I(1))
-    assert is_nil(()) and is_nil([]) and not is_nil("") and not is_nil(("a",))
-    assert not is_nil(x for x in ())  # unsized: never consumed
+    assert is_atom("a") and is_atom(I(1)) and is_atom(()) and not is_atom(("a",))
+    assert is_tuple(()) and not is_tuple(["a"]) and not is_tuple("ab") and not is_tuple(I(1))
+    assert is_nil(()) and not is_nil([]) and not is_nil("") and not is_nil(("a",))
 
 
 # ============================================================================
@@ -91,12 +89,6 @@ def test_two_expressions_error():
     assert (e.line, e.column, e.pos) == (1, 3, 2)
     error("(a)(b)", "11.1")
     error("a,", "11.1")
-
-
-def test_tuple_factory():
-    assert parse("(a [b, c] {d: e})", tuple_factory=lambda xs: xs) == ["a", [["b"], ["c"]], [["d", "e"]]]
-    assert parse("nil", tuple_factory=list) == []
-    assert parse("", tuple_factory=list) == []
 
 
 def test_deep_nesting_is_iterative():
