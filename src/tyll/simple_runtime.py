@@ -98,9 +98,9 @@ class _Variable(Expansion):
 
 
 def _variable(name: str, value: Value) -> _Variable:
-    """Why: one place that fills the fixed fields (shared expander, no hook)."""
-    # _Variable(name, _variable_expand, None, value)
-    return _Variable(name, _variable_expand, None, value)
+    """Why: one place that fills the fixed fields (shared expander)."""
+    # _Variable(name, _variable_expand, value)
+    return _Variable(name, _variable_expand, value)
 
 
 # Numbers never name variables, macros or functions in this runtime. A block

@@ -4,9 +4,8 @@ A ``Context`` turns a stream of items into a processor's result:
 
 1. **expand**: an item whose name (an atom itself, or the head of a tuple)
    names an ``Expansion`` in one of the requested lists is replaced, in place,
-   by the items that expansion returns (0..n of them). By default the output
-   is expanded again; an expansion with a ``hook`` splices ``hook``'s result
-   verbatim instead. Only the top level is expanded; subtrees are left alone
+   by the items that expansion returns (0..n of them), which are expanded
+   again. Only the top level is expanded; subtrees are left alone
    (an expander or evaluator calls ``ctx.expand`` on them when needed).
 2. **evaluate**: every expanded item that is a tuple whose head names a
    ``Function`` with an evaluator under one of the requested keys is passed to
@@ -52,9 +51,6 @@ Evaluator: TypeAlias = "Callable[[Context, Iterator[SExpr]], object]"
 # expander(ctx, args) -> the items that replace the call. An atom item gets
 # an empty args iterator.
 Expander: TypeAlias = "Callable[[Context, Iterator[SExpr]], Iterable[Any]]"
-
-# hook(ctx, output) -> the items spliced in place of the call, not expanded again.
-Hook: TypeAlias = "Callable[[Context, Iterable[Any]], Iterable[Any]]"
 
 # A block entry that hides every key it returns True for.
 Predicate: TypeAlias = "Callable[[Hashable], bool]"
@@ -108,16 +104,13 @@ def _match(item: object) -> tuple[Hashable, Iterator[SExpr]] | None:
 class Expansion:
     """Replaces an atom ``name`` or a call ``(name args...)`` by ``expand(ctx, args)``.
 
-    ``hook`` None (default): the output is spliced in and expanded again, on
-    ``Context.expand``'s own stack (iterative and depth-limited; a hook that
-    called ``ctx.expand`` would chain generators instead, costing O(depth)
-    per item and Python recursion).
-    ``hook`` given: ``hook(ctx, output)`` is spliced in verbatim.
+    The output is spliced in and expanded again, on ``Context.expand``'s own
+    stack (iterative and depth-limited). An expander that wants its output
+    left alone emits a head that names no expansion.
     """
 
     name: SExpr
     expand: Expander
-    hook: Hook | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -342,9 +335,8 @@ class Context:
         bounded by max_depth, not by Python recursion):
         - next item of the top iterator; exhausted -> pop; empty stack -> stop;
         - _match(item) -> a visible expansion in the first matching list:
-          - hook None: len(stack) > max_depth -> TyllEvalError;
-            push iter(exp.expand(self, args)), so its output is expanded too;
-          - hook given: yield from exp.hook(self, exp.expand(self, args));
+          len(stack) > max_depth -> TyllEvalError;
+          push iter(exp.expand(self, args)), so its output is expanded too;
         - otherwise yield item.
         """
         names = _keys(lists)
@@ -360,14 +352,12 @@ class Context:
                             break
                 if exp is None:
                     yield item
-                elif exp.hook is None:
+                else:
                     # stack[0] is the input, so len(stack) - 1 expansions are open.
                     if len(stack) > max_depth:
                         raise TyllEvalError(f"expansions nested deeper than {max_depth}: {reprlib.repr(item)}")
                     stack.append(iter(exp.expand(self, args)))
                     break  # continue with the new top iterator
-                else:
-                    yield from exp.hook(self, exp.expand(self, args))
             else:
                 stack.pop()
 

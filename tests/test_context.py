@@ -183,13 +183,6 @@ def test_expand_output_is_reexpanded_and_may_be_empty():
     assert list(ctx.expand([("wrap", "a", "b"), ("drop", 1)])) == ["a", "b"]
 
 
-def test_hook_output_is_spliced_verbatim():
-    ctx = Context()
-    ctx.expansions["global"] += Expansion("x", const("never"))
-    ctx.expansions["global"] += Expansion("h", const("x", "y"), hook=lambda ctx, out: [*out, "z"])
-    assert list(ctx.expand([("h",)])) == ["x", "y", "z"]
-
-
 def test_expand_uses_requested_lists():
     ctx = Context()
     ctx.expansions["a"] += Expansion("x", const("from a"))

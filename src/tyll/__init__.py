@@ -5,7 +5,7 @@ Parses TYLL text into S-expressions: ``str`` and ``Number`` atoms, and tuples
 """
 
 from .context import (
-    Context, Evaluator, Expander, Expansion, FrozenNameSet, Function, Hook, NameSet, Predicate,
+    Context, Evaluator, Expander, Expansion, FrozenNameSet, Function, NameSet, Predicate,
     Processor, Registry,
 )
 from .errors import TyllError, TyllEvalError, TyllSyntaxError
@@ -21,7 +21,6 @@ __all__ = [
     "Expansion",
     "FrozenNameSet",
     "Function",
-    "Hook",
     "NameSet",
     "Number",
     "Predicate",
