@@ -58,8 +58,13 @@ _SIMPLE_ESCAPES: Final = {
 _HEX_ESCAPES: Final = {"x": 2, "u": 4, "U": 8}  # letter -> number of hex digits
 _PUNCT_ESCAPES: Final = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^`{|}~")  # ASCII punctuation except _
 
-# Stops of a normal string scan: the closing quote, an escape, a newline.
-_NORMAL_STOP: Final = re.compile(r'["\\\n]')
+# One escape (10.1): a run of \xhh bytes (one UTF-8 sequence), \uhhhh,
+# \Uhhhhhhhh, or a backslash and the character after it (if any).
+_ESCAPE: Final = re.compile(r"((?:\\x[0-9a-fA-F]{2})+)|\\(u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|.?)", re.S)
+
+# A normal string body: anything but a quote, backslash or newline, and
+# escapes whose backslash is not a line continuation.
+_NORMAL_BODY: Final = re.compile(r'[^"\\\n]*(?:\\(?!\r?\n).?[^"\\\n]*)*', re.S)
 
 # ============================================================================
 # Utilities
@@ -141,54 +146,40 @@ def _newline_at(src: str, pos: int) -> int:
     return 2 if c == "\r" and src[pos + 1:pos + 2] == "\n" else 0
 
 
-def _flush(pending: bytearray, out: list[str], src: str, pos: int) -> None:
-    """Decode the pending ``\\x`` bytes into ``out`` and clear them.
-
-    Why: consecutive ``\\x`` escapes form one UTF-8 sequence, so they are
-    decoded together, strictly, when any other character follows (11.6).
-    """
-    if pending:
-        try:
-            out.append(pending.decode("utf-8"))
-        except UnicodeDecodeError:
-            raise TyllSyntaxError("invalid UTF-8 in \\x escapes", src, pos, "11.6") from None
-        pending.clear()
-
-
-def _decode_escape(src: str, pos: int, out: list[str], pending: bytearray) -> int:
-    """Decode one escape sequence at ``src[pos] == "\\"``; return the next position.
+def _unescape(src: str, start: int, end: int) -> str:
+    """The text of ``src[start:end]`` with its escapes decoded.
 
     Why shared: words, number suffixes and normal strings decode escapes
-    identically (10.1).
-    - ``\\xhh`` appends to ``pending`` (a run of raw bytes);
-    - anything else first flushes ``pending`` into ``out`` (strict UTF-8 decode,
-      TyllSyntaxError 11.6 on invalid bytes), then appends its character;
-    - ``\\U`` above 0x10FFFF, unknown letters, ``\\`` + space or EOF -> 11.6.
-    The caller flushes ``pending`` at the end of the token.
+    identically (10.1). A slice without a backslash is returned as is.
+    A run of ``\\x`` escapes is decoded together, strictly, as UTF-8 (11.6).
+    ``\\U`` above 0x10FFFF, unknown letters, ``\\`` + space or EOF -> 11.6.
     """
-    c = src[pos + 1:pos + 2]
-    if c in _HEX_ESCAPES:  # c may be "" at EOF; "" is no key
-        end = pos + 2 + _HEX_ESCAPES[c]
-        digits = src[pos + 2:end]
-        # Explicit digit test: int(_, 16) would accept "_", "+" and spaces.
-        if len(digits) != end - pos - 2 or not _HEX_DIGITS.issuperset(digits):
-            raise TyllSyntaxError(f"\\{c} needs {end - pos - 2} hex digits", src, pos, "11.6")
-        code = int(digits, 16)
-        if c == "x":
-            pending.append(code)
-            return end
-        if code > 0x10FFFF:
-            raise TyllSyntaxError("code point above 0x10FFFF", src, pos, "11.6")
-        ch = chr(code)
-    elif c in _SIMPLE_ESCAPES:
-        ch, end = _SIMPLE_ESCAPES[c], pos + 2
-    elif c in _PUNCT_ESCAPES:
-        ch, end = c, pos + 2
-    else:
-        raise TyllSyntaxError(f"invalid escape sequence \\{c}", src, pos, "11.6")
-    _flush(pending, out, src, pos)
-    out.append(ch)
-    return end
+    text = src[start:end]
+    if "\\" not in text:
+        return text
+
+    def decode(m: re.Match[str]) -> str:
+        pos = start + m.start()
+        if m[1]:
+            try:
+                return bytes.fromhex(m[1].replace("\\x", "")).decode("utf-8")
+            except UnicodeDecodeError:
+                raise TyllSyntaxError("invalid UTF-8 in \\x escapes", src, pos, "11.6") from None
+        e = m[2]
+        if len(e) > 1:
+            code = int(e[1:], 16)
+            if code > 0x10FFFF:
+                raise TyllSyntaxError("code point above 0x10FFFF", src, pos, "11.6")
+            return chr(code)
+        if e in _HEX_ESCAPES:  # e may be "" at EOF; "" is no key
+            raise TyllSyntaxError(f"\\{e} needs {_HEX_ESCAPES[e]} hex digits", src, pos, "11.6")
+        if e in _SIMPLE_ESCAPES:
+            return _SIMPLE_ESCAPES[e]
+        if e in _PUNCT_ESCAPES:
+            return e
+        raise TyllSyntaxError(f"invalid escape sequence \\{e}", src, pos, "11.6")
+
+    return _ESCAPE.sub(decode, text)
 
 
 def _digits(src: str, pos: int, valid: frozenset[str]) -> int:
@@ -218,27 +209,18 @@ def _scan_text(src: str, pos: int) -> tuple[str, int]:
     a newline is a line continuation and ends the run.
     """
     n = len(src)
-    out: list[str] = []
-    pending = bytearray()
-    seg = pos  # start of the literal segment not yet copied to out
+    start = pos
     while pos < n:
         c = src[pos]
         if c == "\\":
             if _newline_at(src, pos + 1):
                 break
-            if seg < pos:
-                _flush(pending, out, src, seg)
-                out.append(src[seg:pos])
-            pos = seg = _decode_escape(src, pos, out, pending)
+            pos += 2  # the escaped character belongs to the run; _unescape checks it
         elif classify(c) == WORD:
             pos += 1
         else:
             break
-    if seg < pos:
-        _flush(pending, out, src, seg)
-        out.append(src[seg:pos])
-    _flush(pending, out, src, pos)
-    return "".join(out), pos
+    return _unescape(src, start, pos), pos
 
 
 def _scan_number(src: str, pos: int, sign: int) -> tuple[Number, int] | None:
@@ -251,7 +233,7 @@ def _scan_number(src: str, pos: int, sign: int) -> tuple[Number, int] | None:
     2. integer digits with single ``_`` separators, collected without underscores;
     3. fraction: ``.`` + digit of the base, counted for the exponent;
     4. exponent: ``_`` + ``+``/``-`` + decimal digits (absorbs the sign);
-    5. suffix: the rest of the word, escapes decoded (_decode_escape);
+    5. suffix: the rest of the word, escapes decoded (_scan_text);
     6. mantissa = int(digits, base) * sign.
     """
     n = len(src)
@@ -305,25 +287,16 @@ def _scan_normal_string(src: str, pos: int) -> tuple[str, int]:
 
     LF or line continuation before the closing quote -> 11.4; EOF -> 11.3.
     """
-    start = pos
-    out: list[str] = []
-    pending = bytearray()
-    seg = pos = pos + 1
-    while m := _NORMAL_STOP.search(src, pos):
-        pos = m.start()
-        c = src[pos]
-        if c == "\n":
-            raise TyllSyntaxError("newline inside a normal string", src, pos, "11.4")
-        if seg < pos:
-            _flush(pending, out, src, seg)
-            out.append(src[seg:pos])
-        if c == '"':
-            _flush(pending, out, src, pos)
-            return "".join(out), pos + 1
-        if _newline_at(src, pos + 1):
-            raise TyllSyntaxError("line continuation inside a normal string", src, pos, "11.4")
-        pos = seg = _decode_escape(src, pos, out, pending)
-    raise TyllSyntaxError("unterminated string", src, start, "11.3")
+    end = _NORMAL_BODY.match(src, pos + 1).end()
+    text = _unescape(src, pos + 1, end)  # first, so escape errors win as in source order
+    c = src[end:end + 1]
+    if c == '"':
+        return text, end + 1
+    if c == "\n":
+        raise TyllSyntaxError("newline inside a normal string", src, end, "11.4")
+    if c == "\\":
+        raise TyllSyntaxError("line continuation inside a normal string", src, end, "11.4")
+    raise TyllSyntaxError("unterminated string", src, pos, "11.3")
 
 
 def _scan_raw_string(src: str, pos: int) -> tuple[str, int]:
