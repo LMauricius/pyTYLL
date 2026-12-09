@@ -8,9 +8,10 @@ from tyll import Context, FrozenNameSet, NameSet, Number, TyllEvalError
 # Helpers
 # ============================================================================
 
-def collect(ctx, items):
-    """Processor returning the items it receives as a list."""
-    return list(items)
+def matched(run):
+    """Exhaust a ``Run``; return its ``matched`` flag."""
+    list(run)
+    return run.matched
 
 
 def recorder(log, tag=None):
@@ -207,7 +208,7 @@ def test_expand_depth_limit_is_exact():
 def test_expand_is_lazy():
     ctx = Context()
     ctx.lists["global"]["boom"] = lambda ctx, form: 1 / 0
-    out = ctx.expand(["a", ("boom",)])
+    out = iter(ctx.expand(["a", ("boom",)]))
     assert next(out) == "a"
     with pytest.raises(ZeroDivisionError):
         next(out)
@@ -231,16 +232,16 @@ def test_run_default_evaluator_and_return_value():
     log = []
     ctx = Context()
     ctx.lists["run"]["f"] = recorder(log)
-    assert ctx.run([("f", 1, 2), ("g",), "a"]) is True
+    assert matched(ctx.run([("f", 1, 2), ("g",), "a"]))
     assert log == [(None, [1, 2])]
-    assert ctx.run([("g",)]) is False
+    assert not matched(ctx.run([("g",)]))
 
 
 def test_run_never_calls_bare_atoms():
     log = []
     ctx = Context()
     ctx.lists["run"]["f"] = recorder(log)
-    assert ctx.run(["f"]) is False
+    assert not matched(ctx.run(["f"]))
     assert log == []
 
 
@@ -249,9 +250,9 @@ def test_run_named_evaluator_skips_functions_without_it():
     ctx = Context()
     ctx.lists["check"]["f"] = recorder(log, "f")
     ctx.lists["run"]["g"] = recorder(log, "g")
-    assert ctx.run([("f", 1), ("g", 2)], evaluators=["check"]) is True
+    assert matched(ctx.run([("f", 1), ("g", 2)], calls=("check",)))
     assert log == [("f", [1])]
-    assert ctx.run([("g", 2)], evaluators=["check"]) is False
+    assert not matched(ctx.run([("g", 2)], calls=("check",)))
 
 
 def test_run_first_listed_evaluator_wins():
@@ -260,46 +261,29 @@ def test_run_first_listed_evaluator_wins():
     ctx.lists["fast"]["f"] = recorder(log, "fast")
     ctx.lists["run"]["f"] = recorder(log, "run")
     ctx.lists["run"]["g"] = recorder(log, "g")
-    assert ctx.run([("f", 1), ("g", 2)], evaluators=["fast", "run"]) is True
+    assert matched(ctx.run([("f", 1), ("g", 2)], calls=("fast", "run")))
     assert log == [("fast", [1]), ("g", [2])]
     log.clear()
-    assert ctx.run([("f", 1)], evaluators=["run", "fast"]) is True
+    assert matched(ctx.run([("f", 1)], calls=("run", "fast")))
     assert log == [("run", [1])]
 
 
-def test_run_processor_gets_expanded_items():
+def test_run_yields_expanded_items():
     log = []
     ctx = Context()
     ctx.lists["global"]["both"] = lambda ctx, form: [("f", *form[1:]), "tail"]
     ctx.lists["run"]["f"] = recorder(log)
-    assert ctx.run([("both", 1)], processor=collect) == [("f", 1), "tail"]
+    assert list(ctx.run([("both", 1)])) == [("f", 1), "tail"]
     assert log == [(None, [1])]
 
 
-def test_run_evaluators_finish_before_processor():
-    seen = []
-
-    def boom(ctx, form):
-        raise ValueError("bad")
-
-    def processor(ctx, items):
-        seen.append(items)
-
+def test_run_calls_when_pulled():
+    log = []
     ctx = Context()
-    ctx.lists["run"]["ok"] = lambda ctx, form: None
-    ctx.lists["run"]["bad"] = boom
-    with pytest.raises(ValueError):
-        ctx.run([("ok",), ("bad",)], processor=processor)
-    assert seen == []
-
-
-def test_run_returns_generator_processor_lazily():
-    def gen(ctx, items):
-        for x in items:
-            yield x * 2
-
-    out = Context().run([1, 2], processor=gen)
-    assert list(out) == [2, 4]
+    ctx.lists["run"]["f"] = recorder(log)
+    out = iter(r := ctx.run(["a", ("f", 1)]))
+    assert next(out) == "a" and log == [] and not r.matched
+    assert next(out) == ("f", 1) and log == [(None, [1])] and r.matched
 
 
 def test_run_inherited_function_and_block():
@@ -307,6 +291,6 @@ def test_run_inherited_function_and_block():
     root = Context()
     root.lists["run"]["f"] = recorder(log)
     child = root.child()
-    assert child.run([("f",)]) is True
+    assert matched(child.run([("f",)]))
     child.blocks["run"] += "f"
-    assert child.run([("f",)]) is False
+    assert not matched(child.run([("f",)]))

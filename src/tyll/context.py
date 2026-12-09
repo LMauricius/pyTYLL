@@ -1,27 +1,26 @@
 """Evaluation context: named lists of definitions, with a parent chain.
 
 A definition is a plain callable ``(ctx, form)``; only the list it is in
-tells a macro from a function. A ``Context`` turns a stream of items into a
-processor's result:
+tells a macro from a function. ``Context.run`` turns a stream of items into
+a lazy stream of items (a ``Run``):
 
 1. **expand**: an item whose name (an atom itself, or the head of a tuple)
    is defined in one of the expansion lists is replaced, in place, by the
    items its definition returns (0..n of them), which are expanded again.
    Only the top level is expanded; subtrees are left alone (a definition
    calls ``ctx.expand`` on them when needed).
-2. **evaluate**: every expanded item that is a tuple whose head is defined
-   in one of the evaluator lists is passed to that definition.
-3. **process**: the expanded items (not the evaluator results) go to the
-   processor, whose result ``run`` returns.
+2. **call**: every expanded item that is a tuple whose head is defined in
+   one of the call lists is passed to that definition when the item is
+   pulled; the item itself (not the result) is yielded.
 
-Lists are selected per call (``run(expand="global", evaluators="run")``).
+Lists are selected per call (``run(items, lists="global", calls="run")``).
 Requested lists are tried in priority order; the first one with a visible
 match wins.
 
 Names are hashable S-expressions, not only ``str``: ``(a b)`` names a thing too.
 
 Items are not required to be S-expressions. Anything that is not a name or a
-tuple with a registered head passes through to the processor untouched.
+tuple with a registered head passes through untouched.
 Expanders and evaluators receive the whole item (the form), head included.
 """
 
@@ -36,15 +35,10 @@ from .errors import TyllEvalError
 from .sexpr import SExpr
 
 I = TypeVar("I")  # run() item type
-R = TypeVar("R")  # processor result type
-
-# processor(ctx, items) -> anything; generator functions qualify, so run()
-# returns their (lazy) generator.
-Processor: TypeAlias = "Callable[[Context, Iterable[I]], R]"
 
 # definition(ctx, form): in an expansion list it returns the items that
-# replace the form (an atom or a call); in an evaluator list it gets a call,
-# its result is ignored by run(), and it fails by raising.
+# replace the form (an atom or a call); in a call list it gets a call, its
+# result is ignored by run(), and it fails by raising.
 Definition: TypeAlias = "Callable[[Context, SExpr], Any]"
 
 # A block entry that hides every key it returns True for.
@@ -217,23 +211,42 @@ class Context:
     # Pipeline
     # ------------------------------------------------------------------------
 
-    def expand(
-        self, items: Iterable[I], lists: str | tuple[str, ...] = "global", max_depth: int = 100
-    ) -> Iterator[I | Any]:
-        """Lazily expand the top level of ``items`` with the given lists.
+    def run(
+        self,
+        items: Iterable[I],
+        lists: str | tuple[str, ...] = "global",
+        calls: str | tuple[str, ...] = "run",
+        max_depth: int = 100,
+    ) -> Run:
+        """Lazily expand the top level of ``items`` with ``lists`` and call the definitions in ``calls``.
 
         ``max_depth`` limits expansions producing expansions; it guards ``(a) -> (a)``.
-        Flow, with names = _keys(lists) (once) and stack = [iter(items)] (an
-        explicit stack of iterators, so splicing is lazy and nesting is
-        bounded by max_depth, not by Python recursion):
+        Definition errors propagate when their item is pulled.
+        """
+        result = Run()
+        result._items = self._run(result, iter(items), _keys(lists), _keys(calls), max_depth)
+        return result
+
+    def expand(self, items: Iterable[I], lists: str | tuple[str, ...] = "global", max_depth: int = 100) -> Run:
+        """``run`` without calls."""
+        return self.run(items, lists, (), max_depth)
+
+    def _run(
+        self, result: Run, items: Iterator[I], names: tuple[str, ...], calls: tuple[str, ...], max_depth: int
+    ) -> Iterator[I | Any]:
+        """The generator behind a ``Run``; sets ``result.matched``.
+
+        Flow, with stack = [items] (an explicit stack of iterators, so
+        splicing is lazy and nesting is bounded by max_depth, not by Python
+        recursion):
         - next item of the top iterator; exhausted -> pop; empty stack -> stop;
         - _name(item) -> a visible expansion in the first matching list:
           len(stack) > max_depth -> TyllEvalError;
           push iter(exp(self, item)), so its output is expanded too;
-        - otherwise yield item.
+        - otherwise a non-empty tuple whose head is visible in ``calls`` ->
+          call it with (self, item); then yield item.
         """
-        names = _keys(lists)
-        stack: list[Iterator[Any]] = [iter(items)]
+        stack: list[Iterator[Any]] = [items]
         while stack:
             for item in stack[-1]:
                 key = _name(item)
@@ -241,41 +254,36 @@ class Context:
                 for list_name in names:
                     if (exp := self._lookup(key, list_name)) is not None:
                         break
-                if exp is None:
-                    yield item
-                else:
+                if exp is not None:
                     # stack[0] is the input, so len(stack) - 1 expansions are open.
                     if len(stack) > max_depth:
                         raise TyllEvalError(f"expansions nested deeper than {max_depth}: {reprlib.repr(item)}")
+                    result.matched = True
                     stack.append(iter(exp(self, item)))
                     break  # continue with the new top iterator
+                if calls and isinstance(item, tuple) and item and (fn := self.lookup(item[0], calls)) is not None:
+                    result.matched = True
+                    fn(self, item)
+                yield item
             else:
                 stack.pop()
 
-    def run(
-        self,
-        input: Iterable[I],
-        expand: str | tuple[str, ...] = "global",
-        evaluators: str | tuple[str, ...] = "run",
-        processor: Processor[Any, R] | None = None,
-        max_depth: int = 100,
-    ) -> R | bool:
-        """Expand ``input``, call the evaluator definitions, then process.
 
-        Flow:
-        - items = list(self.expand(input, expand, max_depth)): eager, so every
-          evaluator runs (and may fail) before the processor sees anything;
-        - called = False; for each non-empty tuple item: the visible definition
-          of its head in the ``evaluators`` lists -> call it with (self, item);
-          called = True (results are the definition's business);
-        - processor given -> return processor(self, items); else return called.
-        Evaluator errors propagate unchanged.
-        """
-        keys = _keys(evaluators)
-        items = list(self.expand(input, expand, max_depth))
-        called = False
-        for item in items:
-            if isinstance(item, tuple) and item and (fn := self.lookup(item[0], keys)) is not None:
-                fn(self, item)
-                called = True
-        return processor(self, items) if processor is not None else called
+class Run:
+    """The result of ``Context.run``: iterate it once for the items.
+
+    ``matched`` is True as soon as one item used an expansion or a call, so
+    it means "so far" until the iteration ends.
+    """
+
+    __slots__ = ("matched", "_items")
+
+    def __init__(self) -> None:
+        self.matched = False
+
+    def __iter__(self) -> Iterator[Any]:
+        # The generator itself, so a loop pays no extra call per item.
+        # Memory: the generator's frame refers back to this object; the cycle
+        # breaks when the generator finishes, and a run abandoned halfway is
+        # freed by the cyclic collector instead of by reference counting.
+        return self._items

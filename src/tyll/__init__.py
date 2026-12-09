@@ -4,7 +4,7 @@ Parses TYLL text into S-expressions: ``str`` and ``Number`` atoms, and tuples
 (nil is the empty tuple). ``Context`` expands and evaluates them.
 """
 
-from .context import Context, Definition, FrozenNameSet, NameSet, Predicate, Processor
+from .context import Context, Definition, FrozenNameSet, NameSet, Predicate, Run
 from .errors import TyllError, TyllEvalError, TyllSyntaxError
 from .parser import parse
 from .sexpr import NIL, Atom, Number, SExpr, is_atom, is_nil, is_tuple
@@ -18,7 +18,7 @@ __all__ = [
     "NameSet",
     "Number",
     "Predicate",
-    "Processor",
+    "Run",
     "SExpr",
     "TyllError",
     "TyllEvalError",

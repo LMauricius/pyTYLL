@@ -5,7 +5,7 @@ that computes the call and returns its result. Module-level lists of (name, defi
 
     ctx.lists[RUN].update(BUILTINS)
     ctx.lists[VARS].update(CONSTANTS)
-    ctx.run(items, evaluators=(), processor=evaluate_all)  # -> list of values
+    evaluate_all(ctx, ctx.expand(items))  # -> list of values
 
 Values are S-expressions plus function values, the definitions themselves
 (from ``lambda`` and ``function``).
@@ -19,7 +19,7 @@ Evaluation rules (``evaluate``):
   visible function named ``head`` through its ``RUN`` evaluator;
 - anything that can't be evaluated further (nil, an unbound name, a tuple
   without a function, a non-S-expression) is returned as it is, for the
-  processor to print or reject.
+  caller to print or reject.
 
 Lisp-2: variables are looked up only for atoms and functions only for call
 heads, so a variable ``list`` never interferes with ``(list ...)``.
@@ -338,10 +338,9 @@ def evaluate_seq(ctx: Context, exprs: Iterable[Value]) -> Value:
 
 
 def evaluate_all(ctx: Context, items: Iterable[Value]) -> list[Value]:
-    """Processor for ``Context.run``: the values of ``items``, in order.
+    """The values of ``items`` (usually ``ctx.expand(...)``), in order.
 
-    Pair it with ``evaluators=()`` so nothing is evaluated twice, and keep
-    ``expand`` without ``"vars"`` (variables are read, never expanded).
+    Expand without ``"vars"`` (variables are read, never expanded).
     ``RecursionError`` becomes ``TyllEvalError``.
     """
     try:

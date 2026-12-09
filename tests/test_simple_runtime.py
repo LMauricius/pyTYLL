@@ -21,7 +21,7 @@ def runtime():
 def run(src, ctx=None):
     """Values of every expression in ``src`` (written as the items of one tuple)."""
     ctx = ctx or runtime()
-    return ctx.run(parse(f"(\n{src}\n)"), evaluators=(), processor=evaluate_all)
+    return evaluate_all(ctx, ctx.expand(parse(f"(\n{src}\n)")))
 
 
 def last(src, ctx=None):
@@ -131,7 +131,7 @@ def test_setq_rules():
 def test_variables_raise_when_expanded_by_hand():
     ctx = runtime()
     with pytest.raises(TyllEvalError):
-        ctx.run(["t"], expand=("vars", "global"), evaluators=(), processor=evaluate_all)
+        evaluate_all(ctx, ctx.expand(["t"], ("vars", "global")))
     with pytest.raises(TyllEvalError):
         list(ctx.expand(["t"], ("vars",)))
 
