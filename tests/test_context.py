@@ -3,7 +3,7 @@ from types import MappingProxyType
 import pytest
 
 from tyll import (
-    Context, Expansion, FrozenNameSet, Function, NameSet, Number, Registry, TyllEvalError,
+    Context, Expansion, FrozenNameSet, Function, NameSet, Number, TyllEvalError,
 )
 
 # ============================================================================
@@ -31,19 +31,10 @@ def const(*out):
 # Collections
 # ============================================================================
 
-def test_registry_add_and_iadd():
+def test_tuple_names():
     ctx = Context()
-    f, g = Function("f", {}), Function(("g", "h"), {})
-    ctx.functions += f
-    ctx.functions.add(g)
-    assert ctx.functions["f"] is f
-    assert ctx.functions[("g", "h")] is g
+    ctx.functions[("g", "h")] = g = Function({})
     assert ctx.function(("g", "h")) is g
-
-
-def test_registry_rejects_bad_name():
-    with pytest.raises(TypeError):
-        Context().functions.add(Function(["g"], {}))
 
 
 def test_nameset_normalizes_and_splits_predicates():
@@ -100,26 +91,26 @@ def test_blocks_are_stored_without_copying():
 
 def test_parent_lookup_and_blocks():
     root = Context()
-    root.functions += (f := Function("f", {}))
-    root.functions += Function("g", {})
+    root.functions["f"] = f = Function({})
+    root.functions["g"] = Function({})
     mid = root.child()
     mid.block_functions += "g"
     leaf = mid.child()
     assert leaf.function("f") is f
     assert leaf.function("g") is None
     # A block hides the context's own definition too.
-    mid.functions += Function("g", {})
+    mid.functions["g"] = Function({})
     assert leaf.function("g") is None
     assert mid.function("g") is None
     # A definition below the block is visible.
-    leaf.functions += (g3 := Function("g", {}))
+    leaf.functions["g"] = g3 = Function({})
     assert leaf.function("g") is g3
 
 
 def test_predicate_blocks():
     root = Context()
-    root.functions += Function(Number(1, 10, 0), {})
-    root.expansions["global"] += Expansion(Number(1, 10, 0), const())
+    root.functions[Number(1, 10, 0)] = Function({})
+    root.expansions["global"][Number(1, 10, 0)] = Expansion(const())
     leaf = root.child(
         block_expansions={"global": FrozenNameSet([Number.__instancecheck__])},
         block_functions=FrozenNameSet([Number.__instancecheck__]),
@@ -139,9 +130,9 @@ def test_predicates_tolerate_non_name_keys():
 
 def test_expansion_list_priority():
     root = Context()
-    root.expansions["a"] += (ea := Expansion("x", const(1)))
+    root.expansions["a"]["x"] = ea = Expansion(const(1))
     leaf = root.child()
-    leaf.expansions["b"] += (eb := Expansion("x", const(2)))
+    leaf.expansions["b"]["x"] = eb = Expansion(const(2))
     # Lists outer, chain inner: the first list wins even from far up the chain.
     assert leaf.expansion("x", ("a", "b")) is ea
     assert leaf.expansion("x", ("b", "a")) is eb
@@ -152,7 +143,7 @@ def test_expansion_list_priority():
 
 def test_bare_str_list_names():
     ctx = Context()
-    ctx.expansions["a"] += (e := Expansion("x", const(1)))
+    ctx.expansions["a"]["x"] = e = Expansion(const(1))
     assert ctx.expansion("x", "a") is e
     assert list(ctx.expand(["x"], "a")) == [1]
 
@@ -163,7 +154,7 @@ def test_bare_str_list_names():
 
 def test_expand_splices_top_level_only():
     ctx = Context()
-    ctx.expansions["global"] += Expansion("twice", lambda ctx, form: [form[1]] * 2)
+    ctx.expansions["global"]["twice"] = Expansion(lambda ctx, form: [form[1]] * 2)
     items = [("twice", ("f", 1)), ("g", ("twice", "x")), "atom"]
     assert list(ctx.expand(items)) == [("f", 1), ("f", 1), ("g", ("twice", "x")), "atom"]
 
@@ -171,23 +162,23 @@ def test_expand_splices_top_level_only():
 def test_expanders_receive_the_whole_form():
     got = []
     ctx = Context()
-    ctx.expansions["global"] += Expansion("x", lambda ctx, form: got.append(form) or ["hit"])
+    ctx.expansions["global"]["x"] = Expansion(lambda ctx, form: got.append(form) or ["hit"])
     assert list(ctx.expand(["x", ("x",), "y"])) == ["hit", "hit", "y"]
     assert got == ["x", ("x",)]
 
 
 def test_expand_output_is_reexpanded_and_may_be_empty():
     ctx = Context()
-    ctx.expansions["global"] += Expansion("drop", const())
-    ctx.expansions["global"] += Expansion("wrap", lambda ctx, form: [("drop",), *form[1:]])
+    ctx.expansions["global"]["drop"] = Expansion(const())
+    ctx.expansions["global"]["wrap"] = Expansion(lambda ctx, form: [("drop",), *form[1:]])
     assert list(ctx.expand([("wrap", "a", "b"), ("drop", 1)])) == ["a", "b"]
 
 
 def test_expand_uses_requested_lists():
     ctx = Context()
-    ctx.expansions["a"] += Expansion("x", const("from a"))
-    ctx.expansions["b"] += Expansion("x", const("from b"))
-    ctx.expansions["b"] += Expansion("y", const("y from b"))
+    ctx.expansions["a"]["x"] = Expansion(const("from a"))
+    ctx.expansions["b"]["x"] = Expansion(const("from b"))
+    ctx.expansions["b"]["y"] = Expansion(const("y from b"))
     assert list(ctx.expand(["x", "y"], ("a", "b"))) == ["from a", "y from b"]
     assert list(ctx.expand(["x"], ("b",))) == ["from b"]
     assert list(ctx.expand(["x"])) == ["x"]
@@ -195,13 +186,13 @@ def test_expand_uses_requested_lists():
 
 def test_unhashable_heads_never_match():
     ctx = Context()
-    ctx.expansions["global"] += Expansion(("a", "b"), const("hit"))
+    ctx.expansions["global"][("a", "b")] = Expansion(const("hit"))
     assert list(ctx.expand([(["a", "b"], 1)])) == [(["a", "b"], 1)]
 
 
 def test_expand_depth_limit():
     ctx = Context()
-    ctx.expansions["global"] += Expansion("loop", const(("loop",)))
+    ctx.expansions["global"]["loop"] = Expansion(const(("loop",)))
     with pytest.raises(TyllEvalError):
         list(ctx.expand([("loop",)], max_depth=5))
 
@@ -212,7 +203,7 @@ def test_expand_depth_limit_is_exact():
         ctx = Context()
         for i in range(1, n + 1):
             out = (f"e{i + 1}",) if i < n else "end"
-            ctx.expansions["global"] += Expansion(f"e{i}", const(out))
+            ctx.expansions["global"][f"e{i}"] = Expansion(const(out))
         return list(ctx.expand([("e1",)], max_depth=3))
     assert chain(3) == ["end"]
     with pytest.raises(TyllEvalError):
@@ -221,7 +212,7 @@ def test_expand_depth_limit_is_exact():
 
 def test_expand_is_lazy():
     ctx = Context()
-    ctx.expansions["global"] += Expansion("boom", lambda ctx, form: 1 / 0)
+    ctx.expansions["global"]["boom"] = Expansion(lambda ctx, form: 1 / 0)
     out = ctx.expand(["a", ("boom",)])
     assert next(out) == "a"
     with pytest.raises(ZeroDivisionError):
@@ -230,7 +221,7 @@ def test_expand_is_lazy():
 
 def test_expand_passes_one_shot_and_foreign_items_untouched():
     ctx = Context()
-    ctx.expansions["global"] += Expansion("x", const("hit"))
+    ctx.expansions["global"]["x"] = Expansion(const("hit"))
     gen = iter(["x", 1])
     obj = object()
     out = list(ctx.expand([gen, obj, (), ("x",)]))
@@ -245,7 +236,7 @@ def test_expand_passes_one_shot_and_foreign_items_untouched():
 def test_run_default_evaluator_and_return_value():
     log = []
     ctx = Context()
-    ctx.functions += Function("f", {"run": recorder(log)})
+    ctx.functions["f"] = Function({"run": recorder(log)})
     assert ctx.run([("f", 1, 2), ("g",), "a"]) is True
     assert log == [(None, [1, 2])]
     assert ctx.run([("g",)]) is False
@@ -254,7 +245,7 @@ def test_run_default_evaluator_and_return_value():
 def test_run_never_calls_bare_atoms():
     log = []
     ctx = Context()
-    ctx.functions += Function("f", {"run": recorder(log)})
+    ctx.functions["f"] = Function({"run": recorder(log)})
     assert ctx.run(["f"]) is False
     assert log == []
 
@@ -262,8 +253,8 @@ def test_run_never_calls_bare_atoms():
 def test_run_named_evaluator_skips_functions_without_it():
     log = []
     ctx = Context()
-    ctx.functions += Function("f", {"check": recorder(log, "f")})
-    ctx.functions += Function("g", {"run": recorder(log, "g")})
+    ctx.functions["f"] = Function({"check": recorder(log, "f")})
+    ctx.functions["g"] = Function({"run": recorder(log, "g")})
     assert ctx.run([("f", 1), ("g", 2)], evaluators=["check"]) is True
     assert log == [("f", [1])]
     assert ctx.run([("g", 2)], evaluators=["check"]) is False
@@ -272,8 +263,8 @@ def test_run_named_evaluator_skips_functions_without_it():
 def test_run_first_listed_evaluator_wins():
     log = []
     ctx = Context()
-    ctx.functions += Function("f", {"fast": recorder(log, "fast"), "run": recorder(log, "run")})
-    ctx.functions += Function("g", {"run": recorder(log, "g")})
+    ctx.functions["f"] = Function({"fast": recorder(log, "fast"), "run": recorder(log, "run")})
+    ctx.functions["g"] = Function({"run": recorder(log, "g")})
     assert ctx.run([("f", 1), ("g", 2)], evaluators=["fast", "run"]) is True
     assert log == [("fast", [1]), ("g", [2])]
     log.clear()
@@ -284,8 +275,8 @@ def test_run_first_listed_evaluator_wins():
 def test_run_processor_gets_expanded_items():
     log = []
     ctx = Context()
-    ctx.expansions["global"] += Expansion("both", lambda ctx, form: [("f", *form[1:]), "tail"])
-    ctx.functions += Function("f", {"run": recorder(log)})
+    ctx.expansions["global"]["both"] = Expansion(lambda ctx, form: [("f", *form[1:]), "tail"])
+    ctx.functions["f"] = Function({"run": recorder(log)})
     assert ctx.run([("both", 1)], processor=collect) == [("f", 1), "tail"]
     assert log == [(None, [1])]
 
@@ -300,8 +291,8 @@ def test_run_evaluators_finish_before_processor():
         seen.append(items)
 
     ctx = Context()
-    ctx.functions += Function("ok", {"run": lambda ctx, form: None})
-    ctx.functions += Function("bad", {"run": boom})
+    ctx.functions["ok"] = Function({"run": lambda ctx, form: None})
+    ctx.functions["bad"] = Function({"run": boom})
     with pytest.raises(ValueError):
         ctx.run([("ok",), ("bad",)], processor=processor)
     assert seen == []
@@ -319,7 +310,7 @@ def test_run_returns_generator_processor_lazily():
 def test_run_inherited_function_and_block():
     log = []
     root = Context()
-    root.functions += Function("f", {"run": recorder(log)})
+    root.functions["f"] = Function({"run": recorder(log)})
     child = root.child()
     assert child.run([("f",)]) is True
     child.block_functions += "f"

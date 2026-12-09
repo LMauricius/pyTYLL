@@ -37,7 +37,6 @@ from .sexpr import SExpr
 
 I = TypeVar("I")  # run() item type
 R = TypeVar("R")  # processor result type
-T = TypeVar("T", "Expansion", "Function")
 
 # processor(ctx, items) -> anything; generator functions qualify, so run()
 # returns their (lazy) generator.
@@ -80,14 +79,13 @@ def _name(item: object) -> object:
 
 @dataclass(frozen=True, slots=True)
 class Expansion:
-    """Replaces an atom ``name`` or a call ``(name args...)`` (the form) by ``expand(ctx, form)``.
+    """Replaces an atom or a call (the form) named by its key by ``expand(ctx, form)``.
 
     The output is spliced in and expanded again, on ``Context.expand``'s own
     stack (iterative and depth-limited). An expander that wants its output
     left alone emits a head that names no expansion.
     """
 
-    name: SExpr
     expand: Expander
 
 
@@ -95,31 +93,12 @@ class Expansion:
 class Function:
     """A callable name with evaluators selected by ``run(evaluators=...)``."""
 
-    name: SExpr
     evaluators: Mapping[str, Evaluator]
 
 
 # ============================================================================
 # Collections
 # ============================================================================
-
-class Registry(dict[Hashable, T]):
-    """Expansions or functions of one list: a plain ``dict`` keyed by ``item.name``.
-
-    Adds only insertion by item: ``reg += item`` / ``reg.add(*items)`` (a
-    same-name item replaces the old one).
-    """
-
-    __slots__ = ()
-
-    def add(self, *items: T) -> None:
-        for item in items:
-            self[item.name] = item
-
-    def __iadd__(self, item: T) -> Registry[T]:
-        self.add(item)
-        return self
-
 
 class NameSet(set[Hashable]):
     """Blocked names of one context: a plain ``set`` of names, plus predicates.
@@ -198,8 +177,8 @@ class Context:
 
     Attributes:
         parent: the next context of the chain, or None.
-        expansions: own expansion lists (``defaultdict`` of ``Registry``).
-        functions: own functions (``Registry``).
+        expansions: own expansion lists (``defaultdict`` of ``dict``, name -> ``Expansion``).
+        functions: own functions (``dict``, name -> ``Function``).
         block_expansions: block set per expansion list (``defaultdict`` of ``NameSet``).
         block_functions: blocked function names (``NameSet``).
     """
@@ -216,14 +195,14 @@ class Context:
         block_expansions: Mapping[str, NameSet | FrozenNameSet] | None = None,
         block_functions: NameSet | FrozenNameSet | None = None,
     ) -> None:
-        # expansions = defaultdict(Registry); functions = Registry();
+        # expansions = defaultdict(dict); functions = {};
         # block_expansions: given -> stored as is (no copy, so a shared
         #   read-only mapping of frozen sets costs nothing per context);
         #   None -> defaultdict(NameSet);
         # block_functions: given -> as is; None -> NameSet().
         self.parent = parent
-        self.expansions: defaultdict[str, Registry[Expansion]] = defaultdict(Registry)
-        self.functions: Registry[Function] = Registry()
+        self.expansions: defaultdict[str, dict[Hashable, Expansion]] = defaultdict(dict)
+        self.functions: dict[Hashable, Function] = {}
         self.block_expansions = defaultdict(NameSet) if block_expansions is None else block_expansions
         self.block_functions = NameSet() if block_functions is None else block_functions
 

@@ -13,8 +13,8 @@ def I(m, suffix=""):
 
 def runtime():
     ctx = Context()
-    ctx.functions.add(*BUILTINS)
-    ctx.expansions[VARS].add(*CONSTANTS)
+    ctx.functions.update(BUILTINS)
+    ctx.expansions[VARS].update(CONSTANTS)
     return ctx
 
 
@@ -56,7 +56,7 @@ def test_constant_t():
 def test_lisp2_namespaces():
     # A function registered from Python skips the name checks.
     ctx = runtime()
-    ctx.functions += Function("t", {"run": lambda ctx, form: "called"})
+    ctx.functions["t"] = Function({"run": lambda ctx, form: "called"})
     assert run("t (t)", ctx) == ["t", "called"]
 
 
@@ -206,7 +206,7 @@ def test_named_argument_capture_is_accepted_risk():
     # The name check can't see a function defined after the parameter.
     ctx = runtime()
     run("(defun f (x) x)", ctx)
-    ctx.functions += Function("x", {"run": lambda ctx, form: "called"})
+    ctx.functions["x"] = Function({"run": lambda ctx, form: "called"})
     assert last("(f (x 1))", ctx) == I(1)
 
 
@@ -231,8 +231,8 @@ def test_equal_on_function_values():
 
 def test_macros_from_python():
     ctx = runtime()
-    ctx.expansions["global"] += Expansion("twice", lambda ctx, form: [form[1]] * 2)
-    ctx.expansions["global"] += Expansion("one", lambda ctx, form: [I(1)])
+    ctx.expansions["global"]["twice"] = Expansion(lambda ctx, form: [form[1]] * 2)
+    ctx.expansions["global"]["one"] = Expansion(lambda ctx, form: [I(1)])
     assert last("(let [x 0] (progn (twice (setq x (+ x 1))) x))", ctx) == I(2)
     assert last("(+ one one)", ctx) == I(2)
 
