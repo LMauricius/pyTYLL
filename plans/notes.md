@@ -55,7 +55,7 @@ About:
 - **Variables are created only by `let`** (and parameters). There is no `def`; `setq` never creates.
 - **Name checks** run once per definition, never per call. `lambda`, `defun` and `let` reject variable names that are visible functions. `defun` rejects names already in the current scope's own functions (redefinition only in sub-scopes) and names of visible variables. Shadowing between variables is allowed.
 - **Function values.** `lambda` and `function` return plain `Function` objects; `defun` is `_make_lambda` plus registration. `_function` is the single place where arguments are bound and evaluated, shared by fixed built-ins and user functions.
-- **Arguments.** A 2-tuple whose head is a parameter name is named; anything else is positional by order. Unknown, duplicate, missing and surplus arguments raise. Values are evaluated in written order.
+- **Arguments.** A 2-tuple whose head is a parameter name is named; anything else is positional. Positional arguments fill the slots not bound by name, in order, wherever the named ones appear (`(f 1 (a 2))` binds a=2, b=1); a two-pass `bind` keeps written-order evaluation. Unknown, duplicate, missing and surplus arguments raise. Values are evaluated in written order, after every binding error is checked. An implicit pair whose head is also a visible function, variable or macro raises as ambiguous (one lookup per such argument, per call); `(arg name expr)` and `((arg name) expr)` name explicitly, and `((e))` evaluates `e` in `_call`. `defun` rejects `arg`.
 - **`equal`** tests `is` first, then structural equality for S-expressions (lists equal tuples, Number class included). Function values compare by identity only; any other non-S-expression raises. CL `eq` is deliberately missing.
 - **Units.** `+`, `-` and comparisons need equal suffixes. `*` allows at most one suffixed operand. `/` keeps the unit of a plain divisor and cancels equal units; `mod` keeps equal units. Compound units raise.
 - **Top-level use:** `ctx.run(items, evaluators=(), processor=evaluate_all)` with the default `expand`. `evaluate_all` converts `RecursionError` into `TyllEvalError`.
@@ -70,7 +70,7 @@ Settled; don't propose them again without a new reason.
 - **Function values as S-expressions** (a `tuple` subclass with the captured context). The captured scope isn't data, so printing, `equal` and re-evaluation would lie, and a `tuple` subclass can't use `__slots__`.
 - **A `_Value` wrapper** for variable values. Direct `.value` reads made it unnecessary.
 - **A per-list "atoms only" flag.** Lisp-2 lookups in the runtime solve call hijacking without changing `Context`.
-- **Per-call name checks.** They would slow every call; definition-time checks are enough.
+- **Per-call name checks** on every call. Only arguments shaped like implicit named pairs pay a lookup (the ambiguity check).
 - **A real function as the default hook.** Calling `ctx.expand` from a hook nests generators (O(depth) per item, Python recursion); `None` keeps the explicit stack.
 - **`ChainMap` variables in `ctx.data`.** Replaced by expansion lists and child contexts.
 - **A `def` built-in and `None` evaluator keys.** Removed on purpose.
@@ -82,7 +82,7 @@ About:
 
 - Tests may build input with `parse`, or as Python tuples with numbers constructed directly (`Integer(1, 10, 0)`).
 - `tests/test_context.py` still describes the previous API; commit 1 rewrites it.
-- Accepted risk to test and document, not fix: a parameter named like a function captures a positional call (`(f (list 1))` with parameter `list`). The intended future fix is the explicit `arg` marker (`{f; arg list: ...}`).
+- Ambiguous named arguments raise, including a function defined after the parameter (`test_ambiguous_named_arguments`).
 
 About:
 - [Task] Commit 3: test SimpleRuntime

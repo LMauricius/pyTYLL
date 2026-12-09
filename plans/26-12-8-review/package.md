@@ -1,13 +1,14 @@
 # [Topic] Package
     area: src/tyll
     id: package-review
+    done: true
 
 Findings that span every module instead of one feature.
 
 ## [Issue] Flow comments repeat the code
     kind: design
     severity: medium
-    done: false
+    done: true
 
 The modules were written as commented skeletons first, and the skeleton text stayed after the bodies were filled.
 Many functions now state their logic three times: a "Flow" section in the docstring, a pseudo-code comment, and the code.
@@ -35,7 +36,7 @@ This changes no behavior and removes on the order of 100 lines across `context.p
 ## [Issue] Type helpers use the older spelling
     kind: design
     severity: low
-    done: false
+    done: true
 
 The package requires Python 3.12, but its annotations use the forms that preceded it.
 `context.py` declares four module-level `TypeVar` objects (`I`, `R`, `T`, `V`) and five aliases as quoted strings with `TypeAlias`; `sexpr.py` and `simple_runtime.py` do the same for `Atom`, `SExpr` and `Value`.

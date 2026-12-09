@@ -152,6 +152,11 @@ def test_positional_named_and_mixed_arguments():
     assert last("{sub; b: 2, a: 5}", ctx) == I(3)
     assert last("{sub; b: 2, 5;}", ctx) == I(3)
     assert last("(mod (y 3) (x 7))", ctx) == I(1)  # built-ins bind by name too
+    # Positional arguments skip the slots bound by name, wherever those appear.
+    run("(defun abc (a b c) (list a b c))", ctx)
+    assert last("(abc (b 2) 1 3)", ctx) == (I(1), I(2), I(3))
+    assert last("(abc 1 (c 3) 2)", ctx) == (I(1), I(2), I(3))
+    assert last("(abc 2 3 (a 1))", ctx) == (I(1), I(2), I(3))
 
 
 def test_binding_errors():
@@ -161,6 +166,7 @@ def test_binding_errors():
     fails("(sub 1 2 3)", ctx)
     fails("{sub; a: 1, a: 2}", ctx)
     fails("{sub; a: 1, 2; 3;}", ctx)
+    fails("(sub 1 2 (a 3))", ctx)  # 2 has no free slot left
     fails("(defun f (a a) a)")
     fails("(defun f (1) 1)")
 
@@ -199,15 +205,34 @@ def test_defun_name_checks():
     fails("(let [x 1] (defun x () 1))")
     fails("(defun f (car) car)")
     fails("(lambda (car) car)")
+    fails("(defun arg (a) a)")
 
 
-def test_named_argument_capture_is_accepted_risk():
-    # Lisp-2: a parameter named like a function captures a one-argument call.
-    # The name check can't see a function defined after the parameter.
+def test_ambiguous_named_arguments():
+    # A (name expr) argument whose name is a parameter and a visible definition raises,
+    # even for a function defined after the parameter.
     ctx = runtime()
-    run("(defun f (x) x)", ctx)
+    run("(defun f (x) x) (defun test (a) nil) (defun value (v) (* v 10)) (defun do (n) n)", ctx)
     ctx.lists[RUN]["x"] = lambda ctx, form: "called"
-    assert last("(f (x 1))", ctx) == I(1)
+    fails("(f (x 1))", ctx)
+    fails("(if (test 1) yes no)", ctx)
+    fails("(let [y 0] (setq y (value 1)))", ctx)
+    fails("(defun g (n) (do n))", ctx)
+    fails("(let [x 1] (car (x 1)))")  # variables count too
+    # Explicit names and grouping resolve it.
+    assert last("(f (arg x 1))", ctx) == I(1)
+    assert last("{f; arg x: 1}", ctx) == I(1)
+    assert last("(f ((x 1)))", ctx) == "called"
+    assert last("{if ((test 1)); then: yes, else: no}", ctx) == "no"
+    assert last("{if (arg test (test 1)); then: yes, else: no}", ctx) == "no"
+    assert last("(let [y 0] (setq y ((value 1))))", ctx) == I(10)
+    fails("(f (arg z 1))", ctx)
+    fails("(f (arg x 1) (arg x 2))", ctx)
+
+
+def test_grouping_evaluates_the_inner_form():
+    assert last("((car (quote (1 2))))") == I(1)
+    assert last("(quote ((a 1)))") == (("a", I(1)),)  # quoted data stays
 
 
 def test_function_values():

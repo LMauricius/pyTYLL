@@ -38,7 +38,7 @@ As a result:
 ## [Issue] Named arguments capture positional calls
     kind: design
     severity: medium
-    done: false
+    done: true
 
 An argument is named when it is a 2-tuple whose head is a parameter name.
 Because the runtime is a Lisp-2, a parameter may share its name with a function.
@@ -57,6 +57,11 @@ The risk is accepted for now.
 A possible fix is an explicit marker for named arguments: `{f; arg list: (list 1)}` reads as `(f ((arg list) (list 1)))`.
 A pair whose key is `(arg <name>)` would always be named, so it never collides with a call.
 Plain pairs could stay as a shorthand, or become positional once the marker exists.
+
+**Resolution:** plain pairs stay as a shorthand, and the ambiguous ones raise.
+`Params.bind` rejects a `(name expr)` argument when `name` is a parameter and also a visible function, variable or macro, checked at call time.
+The caller writes `(arg name expr)` or `{f; arg name: expr}` to name the argument, or `((name expr))` to evaluate it positionally (`((e))` evaluates `e`).
+`defun` rejects the name `arg`.
 
 ## [Issue] Name checks run at definition time only
     kind: limitation
@@ -181,7 +186,7 @@ Common Lisp's `defun` always defines a global function; `plans/26-12-8-review/ru
 ## [Issue] Built-in parameters capture user functions
     kind: bug
     severity: medium
-    done: false
+    done: true
 
 Named arguments are detected by shape for the built-ins too.
 Their parameter names are `test`, `then`, `else`, `vars`, `do`, `name`, `value` and `args` (special forms), and `x`, `y`, `head` and `tail` (strict built-ins).
@@ -193,7 +198,7 @@ A one-argument call of a user function with such a name, written in that paramet
 (defun do (n) (* n 2))
 (defun f (n) (do n))   # (f 4) gives 4 instead of 8
 (defun test (a) nil)
-(if (test 1) yes no)   # raises "parameter 'test' bound twice"
+(if (test 1) yes no)   # test binds 1 by name, so the result is yes
 (defun x (a) (list a a))
 (car (x 1))            # raises "car of a non-tuple"
 ```
@@ -201,6 +206,8 @@ A one-argument call of a user function with such a name, written in that paramet
 The first two cases give a wrong result without any error.
 This is a case of `Named arguments capture positional calls` that the definition-time name checks don't cover.
 `plans/26-12-8-review/runtime.md` proposes two interim steps (`Built-in parameter names act as reserved words`).
+
+**Resolution:** every case above now raises "ambiguous argument", as described in `Named arguments capture positional calls`.
 
 ## [Issue] A single-call document is evaluated element by element
     kind: design

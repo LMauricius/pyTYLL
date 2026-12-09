@@ -27,7 +27,11 @@ heads, so a variable ``list`` never interferes with ``(list ...)``.
 Arguments bind by position (``(add 1 2)``) or by name, as dictionary pairs:
 ``{add; a: 1, b: 2}`` reads as ``(add (a 1) (b 2))``. An argument is named
 when it is a 2-tuple whose head is a parameter name; anything else is
-positional, and the k-th positional argument binds the k-th parameter.
+positional. Positional arguments fill the parameters not bound by name, in
+order: ``{sub; b: 2, 5;}`` binds a=5. When that head is also a visible
+function, variable or macro, the argument is ambiguous and raises: write
+``(arg name expr)`` (``{f; arg name: expr}``) to name it, or ``((name x))``
+to evaluate it positionally (``((e))`` evaluates ``e``).
 
     (defun square (x) (* x x))
     {defun square; args: x, do: * x x}
@@ -219,7 +223,7 @@ def _function(params: Params, body: Callable[[Context, list[Value]], Value]) -> 
     order; ``ctx`` is the caller's context.
     """
     def ev(ctx: Context, form: Form) -> Value:
-        return body(ctx, params.bind(form[1:], lambda a: evaluate(ctx, a)))
+        return body(ctx, params.bind(ctx, form[1:], lambda a: evaluate(ctx, a)))
     return ev
 
 
@@ -283,10 +287,16 @@ def _call(ctx: Context, expr: Form) -> Value:
     """Call the visible function named by the head of ``expr``, or return ``expr`` when there is none.
 
     Why: shared by ``evaluate`` and ``_expanded``; "no function" is not an
-    error but a value that can't be evaluated further.
+    error but a value that can't be evaluated further, except ``((e))``,
+    which evaluates ``e``.
     """
     fn = ctx.lookup(expr[0], RUN)
-    return expr if fn is None else fn(ctx, expr)
+    if fn is not None:
+        return fn(ctx, expr)
+    # Grouping: ((e)) evaluates e; it writes a call that would read as a named argument.
+    if len(expr) == 1 and isinstance(head := expr[0], tuple) and head:
+        return evaluate(ctx, head)
+    return expr
 
 
 def _expanded(ctx: Context, expr: Value) -> Value:
@@ -333,6 +343,8 @@ def evaluate_all(ctx: Context, items: Iterable[Value]) -> list[Value]:
 # ============================================================================
 
 _UNSET = object()
+_ARG = "arg"                       # marker of an explicitly named argument; reserved as a function name
+_DEFINED = (RUN, VARS, GLOBAL)     # a name visible in any of these makes an implicit named argument ambiguous
 
 
 @dataclass(frozen=True, slots=True)
@@ -363,42 +375,74 @@ class Params:
             raise TyllEvalError(f"duplicate parameter names: {names!r}")
         return cls(names, index)
 
-    def bind(self, args: Iterable[SExpr], value: Callable[[SExpr], Value]) -> list[Value]:
-        """Map ``args`` onto the parameters; return ``value(arg)`` per parameter, in parameter order.
+    def bind(self, ctx: Context, args: Iterable[SExpr], value: Callable[[SExpr], Value]) -> list[Value]:
+        """Map ``args`` onto the parameters; return ``value(expr)`` per parameter, in parameter order.
 
         ``value`` runs in written order (side effects happen left to right);
         it is ``evaluate`` for functions and identity for special forms.
+        Every binding error is raised before ``value`` runs.
+
+        An argument is named when written ``(arg name expr)`` or
+        ``((arg name) expr)`` (``{f; arg name: expr}``), or implicitly as a
+        2-tuple ``(name expr)`` whose head is a parameter name. The implicit
+        form is ambiguous, and raises, when ``name`` is also visible in ``ctx``
+        as a function, variable or macro: ``(value 1)`` could be a call.
+        Positional arguments fill the free parameters in order, skipping the
+        ones bound by name wherever those appear: ``(f 1 (a 2))`` with
+        parameters ``(a b)`` binds a=2, b=1.
 
         Flow:
-        - out = [_UNSET] * len(names); pos = 0;
-        - for each arg:
-          - named: a 2-tuple whose [0] is a str in index
-            -> slot = index[arg[0]], expr = arg[1];
-          - else positional: slot = pos; pos += 1; slot >= len -> TyllEvalError
-            (too many arguments); expr = arg;
-          - out[slot] is not _UNSET -> TyllEvalError (bound twice);
-          - out[slot] = value(expr);
-        - any slot _UNSET -> TyllEvalError naming the missing parameters.
+        - pass 1, per arg: explicit -> key, expr from the marker; implicit
+          -> ambiguous check, key = arg[0]; else positional (slot None);
+          a key that is not a parameter or is bound twice -> TyllEvalError;
+        - arity: positional count must equal the free slots
+          (too many / missing -> TyllEvalError);
+        - pass 2, in written order: out[slot or next free slot] = value(expr).
         """
         names, index = self.names, self.index
         n = len(names)
-        out: list[Value] = [_UNSET] * n
-        pos = bound = 0
+
+        # Pass 1: classify; parts holds (slot, expr), slot None for a positional argument.
+        parts: list[tuple[int | None, SExpr]] = []
+        taken = [False] * n
         for arg in args:
-            if isinstance(arg, tuple) and len(arg) == 2 and isinstance(key := arg[0], str) and key in index:
-                slot, expr = index[key], arg[1]
-            else:
-                if pos >= n:
-                    raise TyllEvalError(f"too many arguments, expected {n}: {reprlib.repr(arg)}")
-                slot, expr = pos, arg
-                pos += 1
-            if out[slot] is not _UNSET:
-                raise TyllEvalError(f"parameter {names[slot]!r} bound twice")
-            out[slot] = value(expr)
-            bound += 1
-        if bound != n:
-            missing = [names[i] for i, v in enumerate(out) if v is _UNSET]
-            raise TyllEvalError(f"missing arguments: {' '.join(missing)}")
+            key: object = _UNSET
+            if isinstance(arg, tuple) and arg:
+                head = arg[0]
+                if len(arg) == 3 and head == _ARG:
+                    key, expr = arg[1], arg[2]
+                elif len(arg) == 2 and isinstance(head, tuple) and len(head) == 2 and head[0] == _ARG:
+                    key, expr = head[1], arg[1]
+                elif len(arg) == 2 and isinstance(head, str) and head in index:
+                    if ctx.lookup(head, _DEFINED) is not None:
+                        raise TyllEvalError(
+                            f"ambiguous argument {reprlib.repr(arg)}: {head!r} is also defined;"
+                            f" write (arg {head} ...) to name it or (({head} ...)) to call it")
+                    key, expr = head, arg[1]
+            if key is _UNSET:
+                parts.append((None, arg))
+                continue
+            if not isinstance(key, str) or key not in index:
+                raise TyllEvalError(f"no parameter named {reprlib.repr(key)}")
+            slot = index[key]
+            if taken[slot]:
+                raise TyllEvalError(f"parameter {key!r} bound twice")
+            taken[slot] = True
+            parts.append((slot, expr))
+
+        # Arity: positional arguments fill exactly the free slots, in order.
+        free = [i for i in range(n) if not taken[i]]
+        positional = len(parts) - (n - len(free))
+        if positional > len(free):
+            raise TyllEvalError(f"too many arguments, expected {n}")
+        if positional < len(free):
+            raise TyllEvalError(f"missing arguments: {' '.join(names[i] for i in free[positional:])}")
+
+        # Pass 2: evaluate in written order.
+        out: list[Value] = [NIL] * n
+        slots = iter(free)
+        for slot, expr in parts:
+            out[next(slots) if slot is None else slot] = value(expr)
         return out
 
 
@@ -426,7 +470,7 @@ def _if(ctx: Context, form: Form) -> Value:
 
     Named form: {if (< x 0); then: neg, else: pos}.
     """
-    test, then, else_ = _IF.bind(form[1:], _identity)
+    test, then, else_ = _IF.bind(ctx, form[1:], _identity)
     return evaluate(ctx, then if _truthy(evaluate(ctx, test)) else else_)
 
 
@@ -471,7 +515,7 @@ def _let(ctx: Context, form: Form) -> Value:
     A binding is a 2-tuple (name value) or a bare name bound to nil (CL);
     names are unique strings.
     """
-    spec, body = _LET.bind(form[1:], _identity)
+    spec, body = _LET.bind(ctx, form[1:], _identity)
     if not isinstance(spec, tuple):
         raise TyllEvalError(f"let bindings must be a tuple: {reprlib.repr(spec)}")
 
@@ -505,7 +549,7 @@ def _setq(ctx: Context, form: Form) -> Value:
     setq never creates variables (use let) and refuses CONSTANTS, which
     every context shares.
     """
-    name, expr = _SETQ.bind(form[1:], _identity)
+    name, expr = _SETQ.bind(ctx, form[1:], _identity)
     value = evaluate(ctx, expr)
     var = ctx.lookup(name, VARS)
     if type(var) is not _Variable:
@@ -545,7 +589,7 @@ def _make_lambda(ctx: Context, spec: SExpr, body: SExpr) -> Function:
 
 def _lambda(ctx: Context, form: Form) -> Value:
     """(lambda args do) -> an unregistered function value. Named: {lambda; args: x, do: * x x}."""
-    spec, body = _LAMBDA.bind(form[1:], _identity)
+    spec, body = _LAMBDA.bind(ctx, form[1:], _identity)
     return _make_lambda(ctx, spec, body)
 
 
@@ -556,9 +600,12 @@ def _defun(ctx: Context, form: Form) -> Value:
     """(defun name args do): define a function in ``ctx``; returns its name.
 
     Redefinition is allowed only in sub-scopes, and the name must not be a
-    visible variable. The body is one expression; use progn for several.
+    visible variable or ``arg`` (the named-argument marker). The body is one
+    expression; use progn for several.
     """
-    name, spec, body = _DEFUN.bind(form[1:], _identity)
+    name, spec, body = _DEFUN.bind(ctx, form[1:], _identity)
+    if name == _ARG:
+        raise TyllEvalError("arg is reserved for named arguments")
     if name in ctx.lists[RUN]:
         raise TyllEvalError(f"function {reprlib.repr(name)} already defined in this scope")
     if type(ctx.lookup(name, VARS)) is _Variable:
@@ -572,7 +619,7 @@ _FUNCTION = Params.parse(("name",))
 
 def _function_form(ctx: Context, form: Form) -> Value:
     """(function name) -> the visible function named ``name``; none -> TyllEvalError."""
-    (name,) = _FUNCTION.bind(form[1:], _identity)
+    (name,) = _FUNCTION.bind(ctx, form[1:], _identity)
     fn = ctx.lookup(name, RUN)
     if fn is None:
         raise TyllEvalError(f"no function named {reprlib.repr(name)}")

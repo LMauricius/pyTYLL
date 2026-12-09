@@ -8,7 +8,7 @@ Its only call to `run` turns the evaluator phase off.
 ## [Issue] Expansions and functions use parallel machinery
     kind: design
     severity: high
-    done: false
+    done: true
 
 Expansions sit in named lists that each call selects.
 Functions sit in one registry, and each call selects an evaluator through `Function.evaluators`.
@@ -57,7 +57,7 @@ Blocked by:
 ## [Issue] Lists reimplements defaultdict
     kind: design
     severity: low
-    done: false
+    done: true
 
 `Lists` is a `dict` with a stored factory and a `__missing__` method, which is exactly `collections.defaultdict`.
 `defaultdict.get` doesn't create entries either, so the lookup path still allocates nothing.
@@ -69,7 +69,7 @@ That behavior stays; it is the price of registering with `ctx.lists["run"]["prin
 ## [Issue] Registry adds an operator to dict
     kind: design
     severity: low
-    done: false
+    done: true
 
 `reg += item` inserts `item` under its `name`, and `Registry.add` normalizes that name through `_strict_key`.
 A `+=` on a mapping is unusual in Python (`dict` defines `|=` for merging and no `+=`).
@@ -86,7 +86,7 @@ Blocked by:
 ## [Issue] Callbacks receive split arguments
     kind: design
     severity: medium
-    done: false
+    done: true
 
 Expanders and evaluators receive `(ctx, args)`, an iterator over the call without its head.
 An atom gets the shared empty iterator `_NO_ARGS`, so an expander can't tell `x` from `(x)` (known issue `Bare atoms now expand`).
@@ -106,7 +106,7 @@ Blocked by:
 ## [Issue] Hook duplicates the expander
     kind: design
     severity: low
-    done: false
+    done: true
 
 `Expansion.hook` runs as `hook(ctx, expand(ctx, args))`.
 Any hook can be folded into its expander, so the only thing a hook adds is "splice the output verbatim instead of expanding it again".
@@ -127,7 +127,7 @@ The library and its tests have no such expansion outside the hook tests.
 ## [Issue] Expansion depth limit is copied into every context
     kind: design
     severity: low
-    done: false
+    done: true
 
 `max_expansion_depth` is a constructor parameter, a slot on every context, and a value that `child()` copies.
 Because it is copied, changing the limit on a parent afterwards doesn't reach the children that already exist.
@@ -140,7 +140,7 @@ The standard library does the same for limits of one operation (`pprint.pprint(.
 ## [Issue] run mixes three jobs and returns a bool
     kind: design
     severity: medium
-    done: false
+    done: true
 
 `run` expands, calls evaluators, then processes.
 Without a processor it returns whether any evaluator ran, so its return type is `R | bool`.
@@ -189,7 +189,7 @@ A generator's `return` value is readable only through `yield from` or a caught `
 ## [Issue] Context helpers that a loop replaces
     kind: design
     severity: low
-    done: false
+    done: true
 
 `find_context` and `find_parent` are two methods for one three-line loop, and the library never calls them.
 `parent` is a read-only property over a private slot, although nothing depends on it being read-only (a cycle needs deliberate effort either way).
@@ -201,7 +201,7 @@ A generator `chain()` that yields `self`, its parent, and so on remains an optio
 ## [Issue] Context.data duplicates subclassing
     kind: design
     severity: low
-    done: false
+    done: true
 
 Every context allocates a `data` dict, including runtime scopes that never use it (known issue `Each scope allocates its registries`).
 The library never reads it.
@@ -211,7 +211,7 @@ Applications that need per-context state subclass `Context` and add slots, and `
 ## [Issue] List names reject a bare string
     kind: design
     severity: low
-    done: false
+    done: true
 
 `ctx.expand(items, "global")` raises `TypeError` in `_keys`, because a string would iterate as single letters.
 The standard library resolves the same ambiguity by accepting either form: `str.startswith` and `isinstance` take one value or a tuple.

@@ -45,9 +45,9 @@ After `(defun g () (defun h () 1))` and `(g)`, the call `(h)` evaluates to the u
 At the top level the opposite surprise occurs: redefining a function raises `function 'f' already defined in this scope`, which rules out the usual edit-and-reload workflow.
 Common Lisp's `defun` always defines a global function and replaces an earlier definition.
 
-The proposal is that `defun` defines in the root context (the one the program runs in) and replaces any earlier definition, which also removes the own-scope check.
-With an environment chain for variables, the context passed to `evaluate` is that root, so `defun` needs no search for it.
-The silent loss is recorded as `Nested defun vanishes with its scope` in `plans/known-issues/simple-runtime.md`.
+Defining functions in child scopes must still be allowed, and checks for existing definitions be done only for the current scope.
+
+However, running the function must still be able to access the scope in which it was originally defined. Do this by storing the current context in the function data, and evaluating in it. Garbage collection will ensure the ctx exists long enough.
 
 ## [Issue] Named arguments are detected by shape
     kind: design
@@ -75,7 +75,7 @@ The ambiguity remains open as the known issue `Named arguments capture positiona
 ## [Issue] Built-in parameter names act as reserved words
     kind: design
     severity: medium
-    done: false
+    done: true
 
 Shape detection also applies to the built-ins, whose parameter names nobody chose as keywords.
 The special forms use `test`, `then`, `else`, `vars`, `do`, `name`, `value` and `args`; the strict built-ins use `x`, `y`, `head` and `tail`.
@@ -87,7 +87,7 @@ A user function with one of these names is silently not called when it appears a
 (defun do (n) (* n 2))
 (defun f (n) (do n))   # the body becomes n, so (f 4) gives 4
 (defun test (a) nil)
-(if (test 1) yes no)   # raises "parameter 'test' bound twice"
+(if (test 1) yes no)   # test binds 1 by name, so the result is yes
 ```
 
 The definition-time name checks don't cover these names.
@@ -101,15 +101,25 @@ Until it lands, two narrow steps remove most of the exposure.
 1. Strict built-ins bind by position only (`_strict(name, fn, arity)`). The forms `{car; x: l}` and `{cons; head: a, tail: b}` add nothing over `(car l)`, and the generic names `x` and `y` are the likeliest to collide.
 2. `defun` rejects a function name that is a parameter name of a special form, so the remaining collisions are reported where they are created.
 
+**Decision:** neither step; the complete fix landed instead.
+An implicit `(name expr)` argument whose name is also a visible function, variable or macro raises as ambiguous, at call time.
+`(arg name expr)` and `{f; arg name: expr}` name it explicitly, and `((name expr))` evaluates it positionally.
+Positional arguments fill the slots not bound by name, wherever the named ones appear.
+
 ## [Issue] Name checks reject idiomatic Lisp-2 code
     kind: design
     severity: low
     done: false
 
-`lambda`, `defun` and `let` reject a variable that is named like a visible function, and `defun` rejects a function named like a visible variable.
-`(lambda (list) list)` therefore raises `variable name 'list' is a visible function`, although letting `list` be a variable is the reason to have two namespaces at all.
-The checks cost `_check_not_function` and three call sites, and they are incomplete (known issue `Name checks run at definition time only`).
-They exist only to make shape-detected named arguments less likely to capture a call.
+`lambda`, `defun` and `let` reject a variable that is named like a
+visible function, and `defun` rejects a function named like a
+visible variable. `(lambda (list) list)` therefore raises
+`variable name 'list' is a visible function`, although
+letting `list` be a variable is the reason to have two namespaces
+at all. The checks cost `_check_not_function` and three call sites,
+and they are incomplete (****known issue `Name checks run at definition time only`).
+They exist only to make shape-detected
+named arguments less likely to capture a call.
 
 The proposal is to remove the checks together with shape detection, once named arguments carry an explicit marker.
 

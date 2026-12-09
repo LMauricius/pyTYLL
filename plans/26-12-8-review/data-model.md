@@ -1,6 +1,7 @@
 # [Topic] Data model
     area: sexpr.py, parser.py
     id: data-model-review
+    done: true
 
 Findings about the S-expression data model.
 Both changes ripple through every other module, so they should land first.
@@ -8,7 +9,7 @@ Both changes ripple through every other module, so they should land first.
 ## [Issue] Tuples accept any iterable
     kind: design
     severity: high
-    done: false
+    done: true
 
 A tuple is "any non-`str` iterable", and `parse(tuple_factory=...)` lets callers build lists or other containers instead of tuples.
 That generality costs code in every module.
@@ -40,7 +41,7 @@ A caller who wants another type converts the result afterwards.
 ## [Issue] Integer and Real share every field
     kind: design
     severity: medium
-    done: false
+    done: true
 
 `Integer` and `Real` have identical fields.
 Only the class records whether a fraction part or a negative exponent was written.

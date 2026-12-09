@@ -8,7 +8,7 @@ The findings are local clean-ups; `tuple_factory` is covered by `Tuples accept a
 ## [Issue] Escape decoding runs in two scanners
     kind: design
     severity: low
-    done: false
+    done: true
 
 `_scan_text` (words and number suffixes) and `_scan_normal_string` both interleave scanning with decoding.
 Each keeps the start of the pending literal segment, an output list and a byte buffer for `\x` runs, and together they call `_flush` from five places.
@@ -26,7 +26,7 @@ This removes `_flush`, the segment and buffer bookkeeping, and the output parame
 ## [Issue] Number scanning is written by hand
     kind: design
     severity: low
-    done: false
+    done: true
 
 `_scan_number` and `_digits` (about 65 lines with their flow comments) scan the base prefix, the digit runs with separators, the fraction and the exponent one character at a time.
 `tokenize` then repeats the test for the start of a number (a digit, or `.` followed by a decimal digit) in two branches before it calls the scanner.
@@ -83,7 +83,7 @@ With tuple-only data the entry list can also be cleared in place instead of bein
 ## [Issue] The word nil travels as None
     kind: design
     severity: low
-    done: false
+    done: true
 
 The lexer can't build nil, because only the parser knows the `tuple_factory`.
 It therefore emits the word `nil` as an `ATOM` token with the value `None`, and `parse` replaces `None` on every atom (`make([]) if value is None else value`).
@@ -98,7 +98,7 @@ Blocked by:
 ## [Issue] Lexer has redundant indirections
     kind: design
     severity: low
-    done: false
+    done: true
 
 Several small pieces add names without adding behavior.
 
@@ -116,7 +116,7 @@ The classification table, its memoized Unicode fallback and the comment opener/c
 ## [Issue] Syntax error attributes use custom names
     kind: design
     severity: low
-    done: false
+    done: true
 
 `TyllSyntaxError` exposes `pos`, `line`, `column` and `rule`, plus the formatted message only.
 The closest standard library precedent is `json.JSONDecodeError`, which is also a `ValueError`.
