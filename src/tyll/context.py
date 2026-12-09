@@ -29,6 +29,7 @@ a call.
 from __future__ import annotations
 
 import reprlib
+from collections import defaultdict
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, TypeAlias, TypeVar
@@ -39,7 +40,6 @@ from .sexpr import Number, SExpr
 I = TypeVar("I")  # run() item type
 R = TypeVar("R")  # processor result type
 T = TypeVar("T", "Expansion", "Function")
-V = TypeVar("V")  # Lists value type
 
 # processor(ctx, items) -> anything; generator functions qualify, so run()
 # returns their (lazy) generator.
@@ -210,27 +210,6 @@ class FrozenNameSet(frozenset[Hashable]):
         return self
 
 
-class Lists(dict[str, V]):
-    """Named lists of one context (``ctx.expansions``, ``ctx.block_expansions``).
-
-    ``lists[name]`` creates a missing list (``ctx.expansions["vars"] += exp``);
-    lookups use ``.get``, which never creates, so walking a chain allocates
-    nothing.
-    """
-
-    __slots__ = ("_factory",)
-
-    def __init__(self, factory: Callable[[], V]) -> None:
-        # super().__init__(); self._factory = factory
-        super().__init__()
-        self._factory = factory
-
-    def __missing__(self, name: str) -> V:
-        # self[name] = value = self._factory(); return value
-        self[name] = value = self._factory()
-        return value
-
-
 # ============================================================================
 # Context
 # ============================================================================
@@ -253,9 +232,9 @@ class Context:
     The parent is set at construction only, so the chain cannot form cycles.
 
     Attributes:
-        expansions: own expansion lists (``Lists`` of ``Registry``).
+        expansions: own expansion lists (``defaultdict`` of ``Registry``).
         functions: own functions (``Registry``).
-        block_expansions: block set per expansion list (``Lists`` of ``NameSet``).
+        block_expansions: block set per expansion list (``defaultdict`` of ``NameSet``).
         block_functions: blocked function names (``NameSet``).
         data: free user data (a ``dict``), untouched by the library.
         max_expansion_depth: nesting limit of expansions producing expansions
@@ -276,16 +255,16 @@ class Context:
         block_functions: NameSet | FrozenNameSet | None = None,
         max_expansion_depth: int = 100,
     ) -> None:
-        # expansions = Lists(Registry); functions = Registry();
+        # expansions = defaultdict(Registry); functions = Registry();
         # block_expansions: given -> stored as is (no copy, so a shared
         #   read-only mapping of frozen sets costs nothing per context);
-        #   None -> Lists(NameSet);
+        #   None -> defaultdict(NameSet);
         # block_functions: given -> as is; None -> NameSet();
         # data: a fresh dict when None, never a shared default.
         self._parent = parent
-        self.expansions: Lists[Registry[Expansion]] = Lists(Registry)
+        self.expansions: defaultdict[str, Registry[Expansion]] = defaultdict(Registry)
         self.functions: Registry[Function] = Registry()
-        self.block_expansions = Lists(NameSet) if block_expansions is None else block_expansions
+        self.block_expansions = defaultdict(NameSet) if block_expansions is None else block_expansions
         self.block_functions = NameSet() if block_functions is None else block_functions
         self.data = {} if data is None else data
         self.max_expansion_depth = max_expansion_depth

@@ -3,7 +3,7 @@ from types import MappingProxyType
 import pytest
 
 from tyll import (
-    Context, Expansion, FrozenNameSet, Function, Lists, NameSet, Number, Registry, TyllEvalError,
+    Context, Expansion, FrozenNameSet, Function, NameSet, Number, Registry, TyllEvalError,
 )
 
 # ============================================================================
@@ -66,13 +66,6 @@ def test_frozen_nameset():
     assert FrozenNameSet().predicates == ()
     with pytest.raises(AttributeError):
         names.add("c")
-
-
-def test_lists_create_on_index_only():
-    lists = Lists(Registry)
-    assert lists.get("x") is None and "x" not in lists
-    reg = lists["x"]
-    assert isinstance(reg, Registry) and lists["x"] is reg
 
 
 # ============================================================================
