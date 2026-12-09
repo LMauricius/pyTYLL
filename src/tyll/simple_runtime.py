@@ -54,7 +54,7 @@ from typing import TypeAlias
 
 from .context import Context, Evaluator, Expansion, FrozenNameSet, Function
 from .errors import TyllEvalError
-from .sexpr import NIL, Integer, Number, Real, SExpr
+from .sexpr import NIL, Number, SExpr
 
 RUN = "run"        # evaluator key of every function defined here
 VARS = "vars"      # expansion list holding the variables
@@ -217,17 +217,17 @@ def _number(v: int | float, suffix: str) -> Number:
 
     Why: values must stay S-expressions. A float converts exactly: its
     ``as_integer_ratio()`` denominator is a power of two, so it is
-    ``Real(n, 2, -k)`` with no rounding.
+    ``Number(n, 2, -k)`` with no rounding.
     """
-    # int -> Integer(v, 10, 0, suffix);
-    # finite float -> n, d = v.as_integer_ratio(); Real(n, 2, -(d.bit_length() - 1), suffix);
+    # int -> Number(v, 10, 0, suffix);
+    # finite float -> n, d = v.as_integer_ratio(); Number(n, 2, -(d.bit_length() - 1), suffix);
     # inf/nan -> TyllEvalError (no TYLL spelling).
     if isinstance(v, int):
-        return Integer(v, 10, 0, suffix)
+        return Number(v, 10, 0, suffix)
     if not isfinite(v):
         raise TyllEvalError(f"result has no TYLL spelling: {v}")
     n, d = v.as_integer_ratio()
-    return Real(n, 2, -(d.bit_length() - 1), suffix)
+    return Number(n, 2, -(d.bit_length() - 1), suffix)
 
 
 def _truthy(x: Value) -> bool:
@@ -280,7 +280,7 @@ def _strict(name: str, fn: Callable[..., Value], params: str | None = None) -> F
     # params None -> Function(name, {RUN: lambda ctx, args: fn([evaluate(ctx, a) for a in args])})
     # else -> _function(name, Params.parse(tuple(params.split())), lambda ctx, vs: fn(*vs))
     def apply(values: list[Value]) -> Value:
-        # Huge exact numbers (int -> float conversion, Integer.value) overflow
+        # Huge exact numbers (int -> float conversion, Number.value) overflow
         # inside the plain functions; report them like any other bad input.
         try:
             return fn(values) if params is None else fn(*values)
@@ -691,7 +691,7 @@ def _funcall(ctx: Context, args: Iterator[SExpr]) -> Value:
 def _add(values: list[Value]) -> Value:
     """(+ x...) -> sum; 0 when empty. Suffix: _same_suffix."""
     if not values:
-        return Integer(0, 10, 0)
+        return Number(0, 10, 0)
     total = sum(_num(v) for v in values)
     return _number(total, _same_suffix(values))
 
@@ -721,7 +721,7 @@ def _mul(values: list[Value]) -> Value:
 def _div(values: list[Value]) -> Value:
     """(/ x y...) -> x / y / ...; at least two arguments.
 
-    Integer stays Integer while every step divides exactly, else Real.
+    An int stays an int while every step divides exactly, else a float.
     Division by zero -> TyllEvalError. Suffix: _div_suffix(cancel=True) per
     step, left to right (6m / 2 / 3 = 1m; 6m / 2m / 3 = 1).
     """
@@ -734,7 +734,7 @@ def _div(values: list[Value]) -> Value:
         if not b:
             raise TyllEvalError("division by zero")
         suffix = _div_suffix(x, y, cancel=True)
-        # int / int is correctly rounded; // keeps exact quotients Integer.
+        # int / int is correctly rounded; // keeps exact quotients int.
         a = a // b if isinstance(a, int) and isinstance(b, int) and not a % b else a / b
         x = _number(a, suffix)
     return x
@@ -771,9 +771,8 @@ def _compare(op: Callable[[object, object], bool]) -> Callable[[list[Value]], Va
 def _equal(x: Value, y: Value) -> Value:
     """(equal x y): ``is`` first, then structural.
 
-    - S-expressions: equal atoms (Number equality includes the class, so
-      (equal 2 2.0) is nil; use = for values) and element-wise equal tuples
-      (lists and tuples compare equal);
+    - S-expressions: equal atoms (Number equality is structural, so
+      (equal 2 2.0) is nil; use = for values) and element-wise equal tuples;
     - Function values: identity only;
     - any other non-S-expression -> TyllEvalError.
 

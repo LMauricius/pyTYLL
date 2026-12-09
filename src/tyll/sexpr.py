@@ -2,7 +2,7 @@
 
 An S-expression (``SExpr``) is either:
 
-- an **atom**: a ``str``, a ``Number`` (``Integer`` or ``Real``), or nil;
+- an **atom**: a ``str``, a ``Number``, or nil;
 - a **tuple**: a Python ``tuple`` of S-expressions.
 
 **nil** is the empty tuple ``NIL = ()`` and also an atom.
@@ -14,7 +14,7 @@ can depend on it alone.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import copysign, inf, log2
+from math import inf, log2
 from typing import Final, TypeAlias
 
 # ============================================================================
@@ -27,17 +27,17 @@ def _log2_magnitude(mantissa: int, base: int, exponent: int) -> float:
     Why: ``Number`` keeps the exponent unevaluated, so ``1_+999999999`` costs
     nothing at parse time. ``Number.value`` must not silently allocate
     gigabytes either; it checks this estimate first and short-circuits to
-    ``inf``/``0.0`` for ``Real`` and raises ``OverflowError`` for ``Integer``.
+    ``inf``/``0.0`` for a float and raises ``OverflowError`` for an int.
     The bound exceeds the true value by less than one bit (``bit_length``
     rounds the mantissa up to a power of two).
     """
     return mantissa.bit_length() + exponent * log2(base)
 
 
-# Integer.value refuses results above this many bits (128 KiB of digits).
+# Number.value refuses int results above this many bits (128 KiB of digits).
 _INT_BITS: Final = 1 << 20
 
-# Real.value gives inf above and 0.0 below these magnitudes (floats span
+# Number.value gives float inf above and 0.0 below these magnitudes (floats span
 # 2**-1074 to 2**1024; the margin covers the estimate's error).
 _FLOAT_MAX_BITS: Final = 1100
 _FLOAT_MIN_BITS: Final = -1100
@@ -59,9 +59,9 @@ class Number:
     - ``exponent``: the written exponent minus the number of fraction digits;
     - ``suffix``: the rest of the word (usually a unit), escapes decoded.
 
-    Equality is structural and includes the class: ``0x10 != 16`` and
-    ``1.5 != 1.50``. Evaluators compare values through ``value`` or their own
-    numeric tower.
+    Equality is structural over the four fields: ``0x10 != 16`` and
+    ``1.5 != 1.50``, but ``1.5_+1 == 15``. Evaluators compare values through
+    ``value`` or their own numeric tower.
     """
 
     mantissa: int
@@ -70,53 +70,34 @@ class Number:
     suffix: str = ""
 
     @property
+    def is_integer(self) -> bool:
+        """True when the exponent is non-negative, so ``value`` is an ``int``."""
+        return self.exponent >= 0
+
+    @property
     def value(self) -> int | float:
-        """The numeric value; overridden by ``Integer`` and ``Real``."""
-        raise NotImplementedError
-
-
-class Integer(Number):
-    """A number written without a fraction part and with a non-negative exponent."""
-
-    __slots__ = ()
-
-    @property
-    def value(self) -> int:
-        # mantissa * base ** exponent, guarded by _log2_magnitude
-        # (OverflowError when the result would be unreasonably large).
-        m = self.mantissa
-        if not m:
-            return 0
-        if _log2_magnitude(m, self.base, self.exponent) > _INT_BITS:
-            raise OverflowError(f"integer value too large: {self!r}")
-        return m * self.base ** self.exponent
-
-
-class Real(Number):
-    """A number written with a fraction part or a negative exponent."""
-
-    __slots__ = ()
-
-    @property
-    def value(self) -> float:
-        # Correctly rounded float of mantissa * base ** exponent:
-        # - out of float range by the estimate -> signed inf / 0.0, nothing computed;
-        # - exponent >= 0: float(mantissa * base ** exponent), inf on overflow;
-        # - exponent < 0: mantissa / base ** -exponent (int true division is
-        #   correctly rounded). The divisor is at most _FLOAT_MIN_BITS larger
-        #   than the mantissa, so its cost is bounded by the written digits.
+        # is_integer: mantissa * base ** exponent, OverflowError when unreasonably large.
+        # Else the correctly rounded float: out of float range by the estimate ->
+        # signed inf / 0.0, nothing computed; otherwise mantissa / base ** -exponent
+        # (int true division is correctly rounded). The divisor is at most
+        # _FLOAT_MIN_BITS larger than the mantissa, so its cost is bounded by the written digits.
         m, b, e = self.mantissa, self.base, self.exponent
         if not m:
-            return 0.0
+            return 0 if e >= 0 else 0.0
         bits = _log2_magnitude(m, b, e)
+        if e >= 0:
+            if bits > _INT_BITS:
+                raise OverflowError(f"integer value too large: {self!r}")
+            return m * b ** e
+        sign = -1.0 if m < 0 else 1.0  # copysign(x, m) overflows for a huge int m
         if bits > _FLOAT_MAX_BITS:
-            return copysign(inf, m)
+            return sign * inf
         if bits < _FLOAT_MIN_BITS:
-            return copysign(0.0, m)
+            return sign * 0.0
         try:
-            return float(m * b ** e) if e >= 0 else m / b ** -e
+            return m / b ** -e
         except OverflowError:
-            return copysign(inf, m)
+            return sign * inf
 
 
 # ============================================================================

@@ -1,6 +1,6 @@
 import pytest
 
-from tyll import Context, Expansion, Function, Integer, Real, TyllEvalError, parse
+from tyll import Context, Expansion, Function, Number, TyllEvalError, parse
 from tyll.simple_runtime import BUILTINS, CONSTANTS, VARS, evaluate, evaluate_all
 
 # ============================================================================
@@ -8,7 +8,7 @@ from tyll.simple_runtime import BUILTINS, CONSTANTS, VARS, evaluate, evaluate_al
 # ============================================================================
 
 def I(m, suffix=""):
-    return Integer(m, 10, 0, suffix)
+    return Number(m, 10, 0, suffix)
 
 
 def runtime():
@@ -244,7 +244,7 @@ def test_macros_from_python():
 def test_arithmetic():
     assert run("(+) (+ 1 2 3) (- 5) (- 10 1 2) (*) (* 2 3 4)") == [I(0), I(6), I(-5), I(7), I(1), I(24)]
     assert last("(/ 6 3)") == I(2)
-    assert last("(/ 1 2)") == Real(1, 2, -1)
+    assert last("(/ 1 2)") == Number(1, 2, -1)
     assert last("(mod -7 3)") == I(2)
     assert last("(+ 1 0.5)").value == 1.5
 

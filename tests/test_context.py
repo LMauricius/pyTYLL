@@ -3,7 +3,7 @@ from types import MappingProxyType
 import pytest
 
 from tyll import (
-    Context, Expansion, FrozenNameSet, Function, Integer, Lists, NameSet, Number, Registry, TyllEvalError,
+    Context, Expansion, FrozenNameSet, Function, Lists, NameSet, Number, Registry, TyllEvalError,
 )
 
 # ============================================================================
@@ -51,9 +51,9 @@ def test_nameset_normalizes_and_splits_predicates():
         return False
 
     names = NameSet([("a", "b"), pred])
-    names.add("c", Integer(2, 10, 0))
+    names.add("c", Number(2, 10, 0))
     names += "d"
-    assert names == {("a", "b"), "c", Integer(2, 10, 0), "d"}
+    assert names == {("a", "b"), "c", Number(2, 10, 0), "d"}
     assert names.predicates == (pred,)
 
 
@@ -136,15 +136,15 @@ def test_parent_lookup_and_blocks():
 
 def test_predicate_blocks():
     root = Context()
-    root.functions += Function(Integer(1, 10, 0), {})
-    root.expansions["global"] += Expansion(Integer(1, 10, 0), const())
+    root.functions += Function(Number(1, 10, 0), {})
+    root.expansions["global"] += Expansion(Number(1, 10, 0), const())
     leaf = root.child(
         block_expansions={"global": FrozenNameSet([Number.__instancecheck__])},
         block_functions=FrozenNameSet([Number.__instancecheck__]),
     )
-    assert root.function(Integer(1, 10, 0)) is not None
-    assert leaf.function(Integer(1, 10, 0)) is None
-    assert leaf.expansion(Integer(1, 10, 0)) is None
+    assert root.function(Number(1, 10, 0)) is not None
+    assert leaf.function(Number(1, 10, 0)) is None
+    assert leaf.expansion(Number(1, 10, 0)) is None
 
 
 def test_predicates_tolerate_non_name_keys():

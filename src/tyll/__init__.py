@@ -10,7 +10,7 @@ from .context import (
 )
 from .errors import TyllError, TyllEvalError, TyllSyntaxError
 from .parser import parse
-from .sexpr import NIL, Atom, Integer, Number, Real, SExpr, is_atom, is_nil, is_tuple
+from .sexpr import NIL, Atom, Number, SExpr, is_atom, is_nil, is_tuple
 
 __all__ = [
     "NIL",
@@ -22,13 +22,11 @@ __all__ = [
     "FrozenNameSet",
     "Function",
     "Hook",
-    "Integer",
     "Lists",
     "NameSet",
     "Number",
     "Predicate",
     "Processor",
-    "Real",
     "Registry",
     "SExpr",
     "TyllError",

@@ -24,7 +24,7 @@ from ._chars import (
     QUOTE, SEPARATOR, SPACE, WORD, classify, is_closer, is_opener,
 )
 from .errors import TyllSyntaxError
-from .sexpr import Integer, Number, Real
+from .sexpr import Number
 
 ATOM: Final = 0
 OPEN: Final = 1
@@ -182,8 +182,7 @@ def _scan_number(src: str, pos: int, sign: int) -> tuple[Number, int] | None:
     3. fraction: ``.`` + digit of the base, counted for the exponent;
     4. exponent: ``_`` + ``+``/``-`` + decimal digits (absorbs the sign);
     5. suffix: the rest of the word, escapes decoded (_decode_escape);
-    6. Integer when no fraction and exponent >= 0, else Real;
-       mantissa = int(digits, base) * sign.
+    6. mantissa = int(digits, base) * sign.
     """
     n = len(src)
 
@@ -219,10 +218,7 @@ def _scan_number(src: str, pos: int, sign: int) -> tuple[Number, int] | None:
     # 5. Suffix
     suffix, end = _scan_text(src, pos)
 
-    # 6. Class
-    mantissa = int(text, base) * sign
-    cls = Integer if not fraction and exponent >= 0 else Real
-    return cls(mantissa, base, exponent - fraction, suffix), end
+    return Number(int(text, base) * sign, base, exponent - fraction, suffix), end
 
 
 def _scan_word(src: str, pos: int) -> tuple[str | None, int]:

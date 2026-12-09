@@ -2,18 +2,14 @@ import math
 
 import pytest
 
-from tyll import NIL, Integer, Real, TyllSyntaxError, is_atom, is_nil, is_tuple, parse
+from tyll import NIL, Number, TyllSyntaxError, is_atom, is_nil, is_tuple, parse
 
 # ============================================================================
 # Helpers
 # ============================================================================
 
-def I(m, base=10, exp=0, suffix=""):
-    return Integer(m, base, exp, suffix)
-
-
-def R(m, base=10, exp=0, suffix=""):
-    return Real(m, base, exp, suffix)
+def N(m, base=10, exp=0, suffix=""):
+    return Number(m, base, exp, suffix)
 
 
 def same(a, b):
@@ -32,41 +28,40 @@ def error(src, rule):
 # Data model
 # ============================================================================
 
-def test_number_equality_includes_class_and_spelling():
-    assert I(16) != I(1, 16, 1) != R(16)
-    assert R(15, 10, -1) != R(150, 10, -2)
-    assert I(1) == I(1)
+def test_number_equality_is_structural():
+    assert N(16) != N(1, 16, 1)
+    assert N(15, 10, -1) != N(150, 10, -2)
+    assert N(1) == N(1) and N(1).is_integer and not N(10, 10, -1).is_integer
 
 
 def test_number_values():
-    assert I(255, 16, 0).value == 255
-    assert I(1, 2, 9).value == 512
-    assert R(15, 10, -1).value == 1.5
-    assert R(24, 16, -1).value == 1.5
-    assert R(-1, 10, -1).value == -0.1
+    assert N(255, 16, 0).value == 255
+    assert N(1, 2, 9).value == 512
+    assert N(15, 10, -1).value == 1.5
+    assert N(24, 16, -1).value == 1.5
+    assert N(-1, 10, -1).value == -0.1
 
 
 def test_number_values_never_compute_huge_powers():
-    assert R(1, 10, 999_999_999).value == math.inf
-    assert R(-1, 10, 999_999_999).value == -math.inf
-    assert R(1, 10, -999_999_999).value == 0.0
-    assert R(0, 10, 999_999_999).value == 0.0
-    assert I(0, 10, 999_999_999).value == 0
+    assert N(10 ** 2000, 10, -1).value == math.inf
+    assert N(-(10 ** 2000), 10, -1).value == -math.inf
+    assert N(1, 10, -999_999_999).value == 0.0
+    assert N(0, 10, 999_999_999).value == 0
     with pytest.raises(OverflowError):
-        I(1, 10, 999_999_999).value
+        N(1, 10, 999_999_999).value
 
 
 def test_real_value_near_float_limits():
-    assert R(1, 10, 308).value == 1e308
-    assert R(1, 10, 309).value == math.inf
-    assert R(5, 10, -324).value == 5e-324
+    assert N(10 ** 309, 10, -1).value == 1e308
+    assert N(10 ** 310, 10, -1).value == math.inf
+    assert N(5, 10, -324).value == 5e-324
     # A long mantissa with a matching negative exponent is not tiny.
-    assert R(10 ** 2000, 10, -2000).value == 1.0
+    assert N(10 ** 2000, 10, -2000).value == 1.0
 
 
 def test_predicates():
-    assert is_atom("a") and is_atom(I(1)) and is_atom(()) and not is_atom(("a",))
-    assert is_tuple(()) and not is_tuple(["a"]) and not is_tuple("ab") and not is_tuple(I(1))
+    assert is_atom("a") and is_atom(N(1)) and is_atom(()) and not is_atom(("a",))
+    assert is_tuple(()) and not is_tuple(["a"]) and not is_tuple("ab") and not is_tuple(N(1))
     assert is_nil(()) and not is_nil([]) and not is_nil("") and not is_nil(("a",))
 
 
@@ -144,21 +139,21 @@ def test_crlf_newlines():
 # ============================================================================
 
 def test_decimal_numbers():
-    assert parse("(.5 -.25 5.)") == (R(5, 10, -1), R(-25, 10, -2), I(5, suffix="."))
-    assert parse("1_000_000") == I(1_000_000)
-    assert parse("6.02_+23") == R(602, 10, 21)
-    assert parse("1_+999999999") == I(1, 10, 999_999_999)
-    assert parse("1_-2") == R(1, 10, -2)
-    assert parse("1.5_+1") == R(15, 10, 0)
+    assert parse("(.5 -.25 5.)") == (N(5, 10, -1), N(-25, 10, -2), N(5, suffix="."))
+    assert parse("1_000_000") == N(1_000_000)
+    assert parse("6.02_+23") == N(602, 10, 21)
+    assert parse("1_+999999999") == N(1, 10, 999_999_999)
+    assert parse("1_-2") == N(1, 10, -2)
+    assert parse("1.5_+1") == N(15)
 
 
 def test_based_numbers():
-    assert parse("0b10_1100_0101") == I(0b1011000101, 2)
-    assert parse("0x1.8") == R(24, 16, -1)
-    assert parse("0b1_+9") == I(1, 2, 9)
-    assert parse("0o17") == I(15, 8)
-    assert parse("017") == I(17)
-    assert parse("0xFf") == I(255, 16)
+    assert parse("0b10_1100_0101") == N(0b1011000101, 2)
+    assert parse("0x1.8") == N(24, 16, -1)
+    assert parse("0b1_+9") == N(1, 2, 9)
+    assert parse("0o17") == N(15, 8)
+    assert parse("017") == N(17)
+    assert parse("0xFf") == N(255, 16)
 
 
 def test_bad_prefix_is_a_simple_string():
@@ -168,26 +163,26 @@ def test_bad_prefix_is_a_simple_string():
 
 
 def test_number_suffixes():
-    assert parse("(75kg 5km 5km\\/h)") == (I(75, suffix="kg"), I(5, suffix="km"), I(5, suffix="km/h"))
+    assert parse("(75kg 5km 5km\\/h)") == (N(75, suffix="kg"), N(5, suffix="km"), N(5, suffix="km/h"))
     same("(5km/h)", "(5km / h)")
-    assert parse("0b12") == I(1, 2, suffix="2")
-    assert parse("1__0") == I(1, suffix="__0")
-    assert parse("(1_+)") == (I(1, suffix="_"), "+")
-    assert parse("5nil") == I(5, suffix="nil")
-    assert parse("1_.5") == I(1, suffix="_.5")
+    assert parse("0b12") == N(1, 2, suffix="2")
+    assert parse("1__0") == N(1, suffix="__0")
+    assert parse("(1_+)") == (N(1, suffix="_"), "+")
+    assert parse("5nil") == N(5, suffix="nil")
+    assert parse("1_.5") == N(1, suffix="_.5")
 
 
 def test_signed_numbers():
     same("(- 5)", '("-" 5)')
-    assert parse("(-5)") == (I(-5),)
-    assert parse("(1-2)") == (I(1), "-", I(2))
-    assert parse("(1 -2)") == (I(1), I(-2))
-    assert parse("[a,-1;+2]") == (("a",), I(-1), (I(2),))
-    assert parse("(#|c|#-1)") == (I(-1),)
+    assert parse("(-5)") == (N(-5),)
+    assert parse("(1-2)") == (N(1), "-", N(2))
+    assert parse("(1 -2)") == (N(1), N(-2))
+    assert parse("[a,-1;+2]") == (("a",), N(-1), (N(2),))
+    assert parse("(#|c|#-1)") == (N(-1),)
     assert parse("(a -0xg)") == ("a", "-", "0xg")
-    assert parse("(--5)") == ("--", I(5))
-    assert parse('("a"-5)') == ("a", "-", I(5))
-    assert parse("((a)-5)") == (("a",), "-", I(5))
+    assert parse("(--5)") == ("--", N(5))
+    assert parse('("a"-5)') == ("a", "-", N(5))
+    assert parse("((a)-5)") == (("a",), "-", N(5))
 
 
 def test_escaped_word_is_never_a_number_or_nil():
@@ -263,7 +258,7 @@ def test_raw_string_in_dict_with_continuation():
 # ============================================================================
 
 def test_line_comments():
-    assert parse("(define pi 3.14159) # close enough") == ("define", "pi", R(314159, 10, -5))
+    assert parse("(define pi 3.14159) # close enough") == ("define", "pi", N(314159, 10, -5))
     same("(a # (\n b)", "(a b)")
 
 
