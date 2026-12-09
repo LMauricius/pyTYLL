@@ -225,9 +225,8 @@ class Context:
     Block sets may be ``FrozenNameSet`` and ``block_expansions`` any
     ``Mapping`` (a read-only one is safe to share between contexts).
 
-    The parent is set at construction only, so the chain cannot form cycles.
-
     Attributes:
+        parent: the next context of the chain, or None.
         expansions: own expansion lists (``defaultdict`` of ``Registry``).
         functions: own functions (``Registry``).
         block_expansions: block set per expansion list (``defaultdict`` of ``NameSet``).
@@ -239,7 +238,7 @@ class Context:
 
     __slots__ = (
         "expansions", "functions", "block_expansions", "block_functions",
-        "data", "max_expansion_depth", "_parent",
+        "data", "max_expansion_depth", "parent",
     )
 
     def __init__(
@@ -257,17 +256,13 @@ class Context:
         #   None -> defaultdict(NameSet);
         # block_functions: given -> as is; None -> NameSet();
         # data: a fresh dict when None, never a shared default.
-        self._parent = parent
+        self.parent = parent
         self.expansions: defaultdict[str, Registry[Expansion]] = defaultdict(Registry)
         self.functions: Registry[Function] = Registry()
         self.block_expansions = defaultdict(NameSet) if block_expansions is None else block_expansions
         self.block_functions = NameSet() if block_functions is None else block_functions
         self.data = {} if data is None else data
         self.max_expansion_depth = max_expansion_depth
-
-    @property
-    def parent(self) -> Context | None:
-        return self._parent
 
     def child(
         self,
@@ -285,18 +280,6 @@ class Context:
             parent=self, data=data, block_expansions=block_expansions,
             block_functions=block_functions, max_expansion_depth=self.max_expansion_depth,
         )
-
-    def find_context(self, predicate: Callable[[Context], bool]) -> Context | None:
-        """The first of ``self``, ``parent``, ... that ``predicate`` accepts, or None."""
-        ctx = self
-        while ctx is not None and not predicate(ctx):
-            ctx = ctx._parent
-        return ctx
-
-    def find_parent(self, predicate: Callable[[Context], bool]) -> Context | None:
-        """``find_context`` starting at the parent."""
-        # self._parent and self._parent.find_context(predicate)
-        return self._parent and self._parent.find_context(predicate)
 
     # ------------------------------------------------------------------------
     # Lookup
@@ -324,21 +307,21 @@ class Context:
                         return None
                 if (found := ctx.functions.get(name)) is not None:
                     return found
-                ctx = ctx._parent
+                ctx = ctx.parent
         except TypeError:  # an unhashable name is never registered
             pass
         return None
 
     def _lookup_expansion(self, key: Hashable, name: str) -> Expansion | None:
         # Hot path (every atom and call head of a runtime): one direct loop,
-        # no getattr dispatch, no find_context (a predicate call per level).
+        # no getattr dispatch, no predicate call per level.
         # ctx = self; while ctx:
         #   blk = ctx.block_expansions.get(name)   # .get: never creates a list
         #   if blk is not None and (key in blk or any predicate p(key)):
         #       return None                         # plain for loop, no genexpr
         #   reg = ctx.expansions.get(name)
         #   if reg is not None and (found := reg.get(key)) is not None: return found
-        #   ctx = ctx._parent
+        #   ctx = ctx.parent
         # return None
         ctx = self
         try:
@@ -353,7 +336,7 @@ class Context:
                 reg = ctx.expansions.get(name)
                 if reg is not None and (found := reg.get(key)) is not None:
                     return found
-                ctx = ctx._parent
+                ctx = ctx.parent
         except TypeError:  # an unhashable key is never registered
             pass
         return None

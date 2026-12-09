@@ -94,17 +94,6 @@ def test_blocks_are_stored_without_copying():
         c.block_expansions["vars"]
 
 
-def test_find_context_and_parent():
-    root = Context(data={"tag": "root"})
-    mid = root.child(data={"tag": "mid"})
-    leaf = mid.child()
-    assert leaf.find_context(lambda c: "tag" in c.data) is mid
-    assert mid.find_context(lambda c: "tag" in c.data) is mid
-    assert mid.find_parent(lambda c: "tag" in c.data) is root
-    assert leaf.find_context(lambda c: False) is None
-    assert root.find_parent(lambda c: True) is None
-
-
 # ============================================================================
 # Lookup
 # ============================================================================
