@@ -46,7 +46,7 @@ quantity, ``/`` keeps or cancels them; compound units are not supported.
 from __future__ import annotations
 
 import reprlib
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from math import isfinite
 from types import MappingProxyType
@@ -66,12 +66,13 @@ _ATOMS = (VARS, GLOBAL)
 _MACROS = (GLOBAL,)
 
 Value: TypeAlias = "SExpr | Function"
+Form: TypeAlias = "tuple[SExpr, ...]"  # a call, head included
 
 # ============================================================================
 # Utilities
 # ============================================================================
 
-def _variable_expand(ctx: Context, args: Iterator[SExpr]) -> Iterable[Value]:
+def _variable_expand(ctx: Context, form: SExpr) -> Iterable[Value]:
     """The shared expander of every variable; always raises.
 
     Why: ``evaluate`` reads ``_Variable.value`` directly and never expands
@@ -260,10 +261,10 @@ def _function(
     both follow the same positional/named rules. ``values`` are in parameter
     order; ``ctx`` is the caller's context.
     """
-    # ev = lambda ctx, args: body(ctx, params.bind(args, lambda a: evaluate(ctx, a)))
+    # ev = lambda ctx, form: body(ctx, params.bind(form[1:], lambda a: evaluate(ctx, a)))
     # return Function(name, {RUN: ev})
-    def ev(ctx: Context, args: Iterator[SExpr]) -> Value:
-        return body(ctx, params.bind(args, lambda a: evaluate(ctx, a)))
+    def ev(ctx: Context, form: Form) -> Value:
+        return body(ctx, params.bind(form[1:], lambda a: evaluate(ctx, a)))
     return Function(name, {RUN: ev})
 
 
@@ -277,7 +278,7 @@ def _strict(name: str, fn: Callable[..., Value], params: str | None = None) -> F
     - ``params`` "a b": ``_function`` with ``Params.parse(tuple(params.split()))``
       (so named arguments work for built-ins too), then ``fn(*values)``.
     """
-    # params None -> Function(name, {RUN: lambda ctx, args: fn([evaluate(ctx, a) for a in args])})
+    # params None -> Function(name, {RUN: lambda ctx, form: fn([evaluate(ctx, a) for a in form[1:]])})
     # else -> _function(name, Params.parse(tuple(params.split())), lambda ctx, vs: fn(*vs))
     def apply(values: list[Value]) -> Value:
         # Huge exact numbers (int -> float conversion, Number.value) overflow
@@ -288,7 +289,7 @@ def _strict(name: str, fn: Callable[..., Value], params: str | None = None) -> F
             raise TyllEvalError(f"{name}: {e}") from None
 
     if params is None:
-        return Function(name, {RUN: lambda ctx, args: apply([evaluate(ctx, a) for a in args])})
+        return Function(name, {RUN: lambda ctx, form: apply([evaluate(ctx, a) for a in form[1:]])})
     return _function(name, Params.parse(tuple(params.split())), lambda ctx, vs: apply(vs))
 
 
@@ -306,10 +307,9 @@ def evaluate(ctx: Context, expr: Value) -> Value:
       None -> expr; type(exp) is _Variable -> exp.value;
       else (a macro) -> _expanded(ctx, expr);
     - not a tuple (a Function value, a foreign item) or nil -> expr;
-      head = expr[0];
-    - ctx.expansion(head, _MACROS) visible -> _expanded(ctx, expr);
+    - ctx.expansion(expr[0], _MACROS) visible -> _expanded(ctx, expr);
       (fast path: no generator unless a macro matches)
-    - return _call(ctx, expr, head, it).
+    - return _call(ctx, expr).
 
     Recursive: deep TYLL recursion ends in RecursionError, which
     evaluate_all turns into TyllEvalError.
@@ -321,24 +321,22 @@ def evaluate(ctx: Context, expr: Value) -> Value:
         return exp.value if type(exp) is _Variable else _expanded(ctx, expr)
     if not isinstance(expr, tuple) or not expr:
         return expr
-    it = iter(expr)
-    head = next(it)
-    if ctx.expansion(head, _MACROS) is not None:
+    if ctx.expansion(expr[0], _MACROS) is not None:
         return _expanded(ctx, expr)
-    return _call(ctx, expr, head, it)
+    return _call(ctx, expr)
 
 
-def _call(ctx: Context, expr: Value, head: SExpr, args: Iterator[SExpr]) -> Value:
-    """Call the visible function ``head``, or return ``expr`` when there is none.
+def _call(ctx: Context, expr: Form) -> Value:
+    """Call the visible function named by the head of ``expr``, or return ``expr`` when there is none.
 
     Why: shared by ``evaluate`` and ``_expanded``; "no function" is not an
     error but a value that can't be evaluated further.
     """
-    # fn = ctx.function(head); ev = fn and fn.evaluators.get(RUN)
-    # ev None -> expr; else ev(ctx, args)
-    fn = ctx.function(head)
+    # fn = ctx.function(expr[0]); ev = fn and fn.evaluators.get(RUN)
+    # ev None -> expr; else ev(ctx, expr)
+    fn = ctx.function(expr[0])
     ev = fn.evaluators.get(RUN) if fn is not None else None
-    return expr if ev is None else ev(ctx, args)
+    return expr if ev is None else ev(ctx, expr)
 
 
 def _expanded(ctx: Context, expr: Value) -> Value:
@@ -355,8 +353,7 @@ def _expanded(ctx: Context, expr: Value) -> Value:
             var = ctx.expansion(x, (VARS,))
             result = var.value if type(var) is _Variable else x
         elif isinstance(x, tuple) and x:
-            it = iter(x)
-            result = _call(ctx, x, next(it), it)
+            result = _call(ctx, x)
         else:
             result = x
     return result
@@ -469,35 +466,34 @@ def _identity(x: SExpr) -> SExpr:
 # Special forms
 # ============================================================================
 
-def _quote(ctx: Context, args: Iterator[SExpr]) -> Value:
+def _quote(ctx: Context, form: Form) -> Value:
     """(quote x) -> x, unevaluated. Exactly one argument."""
-    items = list(args)
-    if len(items) != 1:
-        raise TyllEvalError(f"quote takes one argument, got {len(items)}")
-    return items[0]
+    if len(form) != 2:
+        raise TyllEvalError(f"quote takes one argument, got {len(form) - 1}")
+    return form[1]
 
 
 _IF = Params.parse(("test", "then", "else"))
 
 
-def _if(ctx: Context, args: Iterator[SExpr]) -> Value:
+def _if(ctx: Context, form: Form) -> Value:
     """(if test then else): evaluates test, then one branch. ``else`` is required.
 
     Named form: {if (< x 0); then: neg, else: pos}.
     """
-    # test, then, else_ = _IF.bind(args, _identity)
+    # test, then, else_ = _IF.bind(form[1:], _identity)
     # return evaluate(ctx, then if _truthy(evaluate(ctx, test)) else else_)
-    test, then, else_ = _IF.bind(args, _identity)
+    test, then, else_ = _IF.bind(form[1:], _identity)
     return evaluate(ctx, then if _truthy(evaluate(ctx, test)) else else_)
 
 
-def _cond(ctx: Context, args: Iterator[SExpr]) -> Value:
+def _cond(ctx: Context, form: Form) -> Value:
     """(cond (test expr) ...) -> expr of the first truthy test; nil if none.
 
     Dictionary form: {cond; (< x 0): neg, t: pos}. A clause that is not a
     2-tuple raises.
     """
-    for clause in args:
+    for clause in form[1:]:
         if not isinstance(clause, tuple) or len(clause) != 2:
             raise TyllEvalError(f"cond clause is not a (test expr) pair: {reprlib.repr(clause)}")
         if _truthy(evaluate(ctx, clause[0])):
@@ -505,19 +501,19 @@ def _cond(ctx: Context, args: Iterator[SExpr]) -> Value:
     return NIL
 
 
-def _and(ctx: Context, args: Iterator[SExpr]) -> Value:
+def _and(ctx: Context, form: Form) -> Value:
     """(and x...) -> first falsy value or the last value; t when empty. Short-circuits."""
     result: Value = TRUE
-    for a in args:
+    for a in form[1:]:
         result = evaluate(ctx, a)
         if not _truthy(result):
             return result
     return result
 
 
-def _or(ctx: Context, args: Iterator[SExpr]) -> Value:
+def _or(ctx: Context, form: Form) -> Value:
     """(or x...) -> first truthy value; nil when none. Short-circuits."""
-    for a in args:
+    for a in form[1:]:
         if _truthy(v := evaluate(ctx, a)):
             return v
     return NIL
@@ -526,18 +522,18 @@ def _or(ctx: Context, args: Iterator[SExpr]) -> Value:
 _LET = Params.parse(("vars", "do"))
 
 
-def _let(ctx: Context, args: Iterator[SExpr]) -> Value:
+def _let(ctx: Context, form: Form) -> Value:
     """(let ((x 1) (y 2)) body), or {let {x: 1, y: 2}; do: body}.
 
     Flow:
-    - spec, body = _LET.bind(args, _identity);
+    - spec, body = _LET.bind(form[1:], _identity);
     - each binding: a 2-tuple (name value), or a bare name bound to nil (CL);
       names are str, unique (else TyllEvalError);
     - _check_not_function(ctx, names);
     - values evaluated in ctx, in order, before any is bound (parallel let);
     - return evaluate(_scope(ctx, names, values), body).
     """
-    spec, body = _LET.bind(args, _identity)
+    spec, body = _LET.bind(form[1:], _identity)
     if not isinstance(spec, tuple):
         raise TyllEvalError(f"let bindings must be a tuple: {reprlib.repr(spec)}")
 
@@ -565,18 +561,18 @@ def _let(ctx: Context, args: Iterator[SExpr]) -> Value:
 _SETQ = Params.parse(("name", "value"))
 
 
-def _setq(ctx: Context, args: Iterator[SExpr]) -> Value:
+def _setq(ctx: Context, form: Form) -> Value:
     """(setq name value): assign an existing variable; returns the value.
 
     Flow:
-    - name, expr = _SETQ.bind(args, _identity); value = evaluate(ctx, expr);
+    - name, expr = _SETQ.bind(form[1:], _identity); value = evaluate(ctx, expr);
     - var = ctx.expansion(name, (VARS,)); not a _Variable -> TyllEvalError
       (setq never creates variables: use let);
     - var is a CONSTANTS entry -> TyllEvalError (shared by every context);
     - object.__setattr__(var, "value", value)  (in place, in its own scope);
     - return value.
     """
-    name, expr = _SETQ.bind(args, _identity)
+    name, expr = _SETQ.bind(form[1:], _identity)
     value = evaluate(ctx, expr)
     var = ctx.expansion(name, (VARS,))
     if type(var) is not _Variable:
@@ -589,9 +585,9 @@ def _setq(ctx: Context, args: Iterator[SExpr]) -> Value:
     return value
 
 
-def _progn(ctx: Context, args: Iterator[SExpr]) -> Value:
-    """(progn x...) -> evaluate_seq(ctx, args)."""
-    return evaluate_seq(ctx, args)
+def _progn(ctx: Context, form: Form) -> Value:
+    """(progn x...) -> evaluate_seq(ctx, form[1:])."""
+    return evaluate_seq(ctx, form[1:])
 
 
 _LAMBDA = Params.parse(("args", "do"))
@@ -620,21 +616,21 @@ def _make_lambda(ctx: Context, name: SExpr, spec: SExpr, body: SExpr) -> Functio
     return _function(name, params, run)
 
 
-def _lambda(ctx: Context, args: Iterator[SExpr]) -> Value:
+def _lambda(ctx: Context, form: Form) -> Value:
     """(lambda args do) -> an unregistered Function value. Named: {lambda; args: x, do: * x x}."""
-    # spec, body = _LAMBDA.bind(args, _identity); return _make_lambda(ctx, "lambda", spec, body)
-    spec, body = _LAMBDA.bind(args, _identity)
+    # spec, body = _LAMBDA.bind(form[1:], _identity); return _make_lambda(ctx, "lambda", spec, body)
+    spec, body = _LAMBDA.bind(form[1:], _identity)
     return _make_lambda(ctx, "lambda", spec, body)
 
 
 _DEFUN = Params.parse(("name", "args", "do"))
 
 
-def _defun(ctx: Context, args: Iterator[SExpr]) -> Value:
+def _defun(ctx: Context, form: Form) -> Value:
     """(defun name args do): define a function in ``ctx``; returns its name.
 
     Flow:
-    - name, spec, body = _DEFUN.bind(args, _identity);
+    - name, spec, body = _DEFUN.bind(form[1:], _identity);
     - name already in ctx.functions (own scope) -> TyllEvalError
       (redefinition only in sub-scopes);
     - ctx.expansion(name, (VARS,)) is a visible _Variable -> TyllEvalError;
@@ -643,7 +639,7 @@ def _defun(ctx: Context, args: Iterator[SExpr]) -> Value:
 
     The body is one expression; use progn for several.
     """
-    name, spec, body = _DEFUN.bind(args, _identity)
+    name, spec, body = _DEFUN.bind(form[1:], _identity)
     if name in ctx.functions:
         raise TyllEvalError(f"function {reprlib.repr(name)} already defined in this scope")
     if type(ctx.expansion(name, (VARS,))) is _Variable:
@@ -655,33 +651,32 @@ def _defun(ctx: Context, args: Iterator[SExpr]) -> Value:
 _FUNCTION = Params.parse(("name",))
 
 
-def _function_form(ctx: Context, args: Iterator[SExpr]) -> Value:
+def _function_form(ctx: Context, form: Form) -> Value:
     """(function name) -> the visible Function named ``name``; none -> TyllEvalError."""
-    (name,) = _FUNCTION.bind(args, _identity)
+    (name,) = _FUNCTION.bind(form[1:], _identity)
     fn = ctx.function(name)
     if fn is None:
         raise TyllEvalError(f"no function named {reprlib.repr(name)}")
     return fn
 
 
-def _funcall(ctx: Context, args: Iterator[SExpr]) -> Value:
+def _funcall(ctx: Context, form: Form) -> Value:
     """(funcall f args...): call the Function value of ``f`` with the remaining arguments.
 
     Flow:
     - f = evaluate(ctx, first argument) (none -> TyllEvalError);
     - not a Function or no RUN evaluator -> TyllEvalError;
-    - return f.evaluators[RUN](ctx, args): the rest is passed unevaluated,
-      since the evaluator evaluates (or not) and binds them itself; named
-      arguments therefore work too.
+    - return f.evaluators[RUN](ctx, form[1:]): the call ``(f args...)`` is
+      passed unevaluated, since the evaluator evaluates (or not) and binds
+      the arguments itself; named arguments therefore work too.
     """
-    head = next(args, _UNSET)
-    if head is _UNSET:
+    if len(form) < 2:
         raise TyllEvalError("funcall needs a function")
-    f = evaluate(ctx, head)
+    f = evaluate(ctx, form[1])
     ev = f.evaluators.get(RUN) if isinstance(f, Function) else None
     if ev is None:
         raise TyllEvalError(f"funcall of a non-function: {reprlib.repr(f)}")
-    return ev(ctx, args)
+    return ev(ctx, form[1:])
 
 
 # ============================================================================

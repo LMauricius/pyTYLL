@@ -16,15 +16,15 @@ def collect(ctx, items):
 
 
 def recorder(log, tag=None):
-    """Evaluator appending (tag, args) to ``log``."""
-    def ev(ctx, args):
-        log.append((tag, list(args)))
+    """Evaluator appending (tag, arguments) to ``log``."""
+    def ev(ctx, form):
+        log.append((tag, list(form[1:])))
     return ev
 
 
 def const(*out):
-    """Expander returning ``out``, ignoring its arguments."""
-    return lambda ctx, args: out
+    """Expander returning ``out``, ignoring its form."""
+    return lambda ctx, form: out
 
 
 # ============================================================================
@@ -163,23 +163,23 @@ def test_bare_str_list_names():
 
 def test_expand_splices_top_level_only():
     ctx = Context()
-    ctx.expansions["global"] += Expansion("twice", lambda ctx, args: [next(args)] * 2)
+    ctx.expansions["global"] += Expansion("twice", lambda ctx, form: [form[1]] * 2)
     items = [("twice", ("f", 1)), ("g", ("twice", "x")), "atom"]
     assert list(ctx.expand(items)) == [("f", 1), ("f", 1), ("g", ("twice", "x")), "atom"]
 
 
-def test_atoms_expand_with_no_arguments():
+def test_expanders_receive_the_whole_form():
     got = []
     ctx = Context()
-    ctx.expansions["global"] += Expansion("x", lambda ctx, args: got.append(list(args)) or ["hit"])
+    ctx.expansions["global"] += Expansion("x", lambda ctx, form: got.append(form) or ["hit"])
     assert list(ctx.expand(["x", ("x",), "y"])) == ["hit", "hit", "y"]
-    assert got == [[], []]
+    assert got == ["x", ("x",)]
 
 
 def test_expand_output_is_reexpanded_and_may_be_empty():
     ctx = Context()
     ctx.expansions["global"] += Expansion("drop", const())
-    ctx.expansions["global"] += Expansion("wrap", lambda ctx, args: [("drop",), *args])
+    ctx.expansions["global"] += Expansion("wrap", lambda ctx, form: [("drop",), *form[1:]])
     assert list(ctx.expand([("wrap", "a", "b"), ("drop", 1)])) == ["a", "b"]
 
 
@@ -221,7 +221,7 @@ def test_expand_depth_limit_is_exact():
 
 def test_expand_is_lazy():
     ctx = Context()
-    ctx.expansions["global"] += Expansion("boom", lambda ctx, args: 1 / 0)
+    ctx.expansions["global"] += Expansion("boom", lambda ctx, form: 1 / 0)
     out = ctx.expand(["a", ("boom",)])
     assert next(out) == "a"
     with pytest.raises(ZeroDivisionError):
@@ -284,7 +284,7 @@ def test_run_first_listed_evaluator_wins():
 def test_run_processor_gets_expanded_items():
     log = []
     ctx = Context()
-    ctx.expansions["global"] += Expansion("both", lambda ctx, args: [("f", *args), "tail"])
+    ctx.expansions["global"] += Expansion("both", lambda ctx, form: [("f", *form[1:]), "tail"])
     ctx.functions += Function("f", {"run": recorder(log)})
     assert ctx.run([("both", 1)], processor=collect) == [("f", 1), "tail"]
     assert log == [(None, [1])]
@@ -293,14 +293,14 @@ def test_run_processor_gets_expanded_items():
 def test_run_evaluators_finish_before_processor():
     seen = []
 
-    def boom(ctx, args):
+    def boom(ctx, form):
         raise ValueError("bad")
 
     def processor(ctx, items):
         seen.append(items)
 
     ctx = Context()
-    ctx.functions += Function("ok", {"run": lambda ctx, args: None})
+    ctx.functions += Function("ok", {"run": lambda ctx, form: None})
     ctx.functions += Function("bad", {"run": boom})
     with pytest.raises(ValueError):
         ctx.run([("ok",), ("bad",)], processor=processor)

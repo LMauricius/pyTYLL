@@ -21,8 +21,7 @@ Names are hashable S-expressions, not only ``str``: ``(a b)`` names a thing too.
 
 Items are not required to be S-expressions. Anything that is not a name or a
 tuple with a registered head passes through to the processor untouched.
-Evaluators, on the other hand, always receive the S-expression arguments of
-a call.
+Expanders and evaluators receive the whole item (the form), head included.
 """
 
 from __future__ import annotations
@@ -34,7 +33,7 @@ from dataclasses import dataclass
 from typing import Any, TypeAlias, TypeVar
 
 from .errors import TyllEvalError
-from .sexpr import Number, SExpr
+from .sexpr import SExpr
 
 I = TypeVar("I")  # run() item type
 R = TypeVar("R")  # processor result type
@@ -44,13 +43,12 @@ T = TypeVar("T", "Expansion", "Function")
 # returns their (lazy) generator.
 Processor: TypeAlias = "Callable[[Context, Iterable[I]], R]"
 
-# An evaluator is a processor over the call arguments (the tuple minus its
-# head). Its result is ignored by run(); it fails by raising.
-Evaluator: TypeAlias = "Callable[[Context, Iterator[SExpr]], object]"
+# evaluator(ctx, form) with the whole call tuple. Its result is ignored by
+# run(); it fails by raising.
+Evaluator: TypeAlias = "Callable[[Context, tuple[SExpr, ...]], object]"
 
-# expander(ctx, args) -> the items that replace the call. An atom item gets
-# an empty args iterator.
-Expander: TypeAlias = "Callable[[Context, Iterator[SExpr]], Iterable[Any]]"
+# expander(ctx, form) -> the items that replace the form (an atom or a call).
+Expander: TypeAlias = "Callable[[Context, Any], Iterable[Any]]"
 
 # A block entry that hides every key it returns True for.
 Predicate: TypeAlias = "Callable[[Hashable], bool]"
@@ -67,33 +65,13 @@ def _keys(items: str | tuple[str, ...]) -> tuple[str, ...]:
     return (items,) if isinstance(items, str) else items
 
 
-def _split(item: object) -> tuple[Hashable, Iterator[SExpr]] | None:
-    """Split a call candidate into (head key, iterator over the arguments).
+def _name(item: object) -> object:
+    """The name an expansion is looked up by: the head of a non-empty tuple, else the item.
 
-    Why: function calls need the head and the rest of the tuple; one
-    iterator gives both without copying the arguments.
-
-    None for anything but a non-empty tuple.
+    Why: expansions name atoms too (``x`` as well as ``(x ...)``). A foreign
+    item is never registered, so it simply misses.
     """
-    if not isinstance(item, tuple) or not item:
-        return None
-    it = iter(item)
-    return next(it), it
-
-
-_NO_ARGS: Iterator[Any] = iter(())  # exhausted forever, so one shared instance is safe
-
-
-def _match(item: object) -> tuple[Hashable, Iterator[SExpr]] | None:
-    """``_split`` that also matches atoms, with no arguments.
-
-    Why: expansions name atoms too (``x`` as well as ``(x ...)``); functions
-    keep using ``_split``, so a bare atom is never a call.
-    """
-    # str/Number -> (item, _NO_ARGS) (an atom is its own key); else _split(item).
-    if isinstance(item, (str, Number)):
-        return item, _NO_ARGS
-    return _split(item)
+    return item[0] if isinstance(item, tuple) and item else item
 
 
 # ============================================================================
@@ -102,7 +80,7 @@ def _match(item: object) -> tuple[Hashable, Iterator[SExpr]] | None:
 
 @dataclass(frozen=True, slots=True)
 class Expansion:
-    """Replaces an atom ``name`` or a call ``(name args...)`` by ``expand(ctx, args)``.
+    """Replaces an atom ``name`` or a call ``(name args...)`` (the form) by ``expand(ctx, form)``.
 
     The output is spliced in and expanded again, on ``Context.expand``'s own
     stack (iterative and depth-limited). An expander that wants its output
@@ -334,29 +312,27 @@ class Context:
         explicit stack of iterators, so splicing is lazy and nesting is
         bounded by max_depth, not by Python recursion):
         - next item of the top iterator; exhausted -> pop; empty stack -> stop;
-        - _match(item) -> a visible expansion in the first matching list:
+        - _name(item) -> a visible expansion in the first matching list:
           len(stack) > max_depth -> TyllEvalError;
-          push iter(exp.expand(self, args)), so its output is expanded too;
+          push iter(exp.expand(self, item)), so its output is expanded too;
         - otherwise yield item.
         """
         names = _keys(lists)
         stack: list[Iterator[Any]] = [iter(items)]
         while stack:
             for item in stack[-1]:
-                m = _match(item)
+                key = _name(item)
                 exp = None
-                if m is not None:
-                    key, args = m
-                    for list_name in names:
-                        if (exp := self._lookup_expansion(key, list_name)) is not None:
-                            break
+                for list_name in names:
+                    if (exp := self._lookup_expansion(key, list_name)) is not None:
+                        break
                 if exp is None:
                     yield item
                 else:
                     # stack[0] is the input, so len(stack) - 1 expansions are open.
                     if len(stack) > max_depth:
                         raise TyllEvalError(f"expansions nested deeper than {max_depth}: {reprlib.repr(item)}")
-                    stack.append(iter(exp.expand(self, args)))
+                    stack.append(iter(exp.expand(self, item)))
                     break  # continue with the new top iterator
             else:
                 stack.pop()
@@ -375,9 +351,9 @@ class Context:
         - lists = _keys(expand); keys = _keys(evaluators), in priority order;
         - items = list(self.expand(input, lists, max_depth)): eager, so every evaluator
           runs (and may fail) before the processor sees anything;
-        - called = False; for each item: _split (tuples only) -> visible
-          function -> the first key in ``keys`` it has an evaluator for ->
-          call it with (self, args); called = True (a function with none of
+        - called = False; for each non-empty tuple item: visible function of
+          its head -> the first key in ``keys`` it has an evaluator for ->
+          call it with (self, item); called = True (a function with none of
           the keys is skipped; results are the evaluator's business);
         - processor given -> return processor(self, items); else return called.
         Evaluator errors propagate unchanged.
@@ -387,16 +363,15 @@ class Context:
         items = list(self.expand(input, lists, max_depth))
         called = False
         for item in items:
-            split = _split(item)
-            if split is None:
+            if not isinstance(item, tuple) or not item:
                 continue
-            fn = self.function(split[0])
+            fn = self.function(item[0])
             if fn is None:
                 continue
             evs = fn.evaluators
             for k in keys:
                 if (ev := evs.get(k)) is not None:
-                    ev(self, split[1])
+                    ev(self, item)
                     called = True
                     break
         return processor(self, items) if processor is not None else called
