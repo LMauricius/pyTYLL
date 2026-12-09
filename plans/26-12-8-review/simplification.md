@@ -1,5 +1,6 @@
-# [Topic] Simplification review
+# [Topic] Simplification
     area: src/tyll
+    id: simplification-review
 
 A review of the whole library (reader, `Context` and `simple_runtime`), dated 2026-12-08.
 It looks for less code, a smaller public API and fewer surprises.

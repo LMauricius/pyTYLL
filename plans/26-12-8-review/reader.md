@@ -1,5 +1,6 @@
-# [Topic] Reader review
+# [Topic] Reader
     area: _chars.py, _lexer.py, parser.py, errors.py
+    id: reader-review
 
 The reader is in good shape: tokens are lazy, the parser is iterative, and errors compute their line and column only when raised.
 The findings are local clean-ups; `tuple_factory` is covered by `Tuples accept any iterable` in `data-model.md`.
