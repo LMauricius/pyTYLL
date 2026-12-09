@@ -137,7 +137,7 @@ def parse(source: str) -> SExpr:
     Raises ``TyllSyntaxError`` on any rule of Rules.md section 11.
 
     Flow over tokenize(source), with stack = [_Frame("")]:
-    - ATOM: append to the current frame (word nil -> ());
+    - ATOM: append to the current frame;
     - OPEN: push a frame;
     - CLOSE: mismatch or empty stack -> 11.2; finish the open entry
       (list/dict), pop, append tuple(items) to the parent as bracketed;
@@ -153,7 +153,7 @@ def parse(source: str) -> SExpr:
     stack = [top]
     for kind, value, pos in tokenize(source):
         if kind == ATOM:
-            frame.append(() if value is None else value, False, source, pos)
+            frame.append(value, False, source, pos)
         elif kind == OPEN:
             frame = _Frame(value, pos)
             stack.append(frame)

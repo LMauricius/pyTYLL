@@ -6,8 +6,7 @@ they only mark a **gap**, which the sign rule (3.6) needs.
 
 A token is a plain tuple ``(kind, value, pos)`` (cheapest Python record):
 
-- ``ATOM``: value is a finished ``str`` or ``Number``, or ``None`` for the word nil
-  (the parser turns it into ``()``);
+- ``ATOM``: value is a finished ``str``, ``Number``, or ``()`` for the word nil;
 - ``OPEN`` / ``CLOSE``: value is the bracket character;
 - ``SEP``: value is ``,`` ``;`` or ``:`` (the parser decides its role);
 - ``NEWLINE``: value is ``None``.
@@ -32,7 +31,7 @@ CLOSE: Final = 2
 SEP: Final = 3
 NEWLINE: Final = 4
 
-Token = tuple[int, "str | Number | None", int]
+Token = tuple[int, "str | Number | tuple[()] | None", int]
 
 _DIGITS: Final = "0123456789"
 _HEX_DIGITS: Final = frozenset("0123456789abcdefABCDEF")
@@ -221,13 +220,13 @@ def _scan_number(src: str, pos: int, sign: int) -> tuple[Number, int] | None:
     return Number(int(text, base) * sign, base, exponent - fraction, suffix), end
 
 
-def _scan_word(src: str, pos: int) -> tuple[str | None, int]:
-    """Scan a word that is not a number; return the string (None for nil) and its end.
+def _scan_word(src: str, pos: int) -> tuple[str | tuple[()], int]:
+    """Scan a word that is not a number; return the string (``()`` for nil) and its end.
 
     ``nil`` only when the raw source slice is exactly ``nil`` (no escapes).
     """
     text, end = _scan_text(src, pos)
-    return (None if end - pos == 3 and src.startswith("nil", pos) else text), end
+    return (() if end - pos == 3 and src.startswith("nil", pos) else text), end
 
 
 def _scan_normal_string(src: str, pos: int) -> tuple[str, int]:
