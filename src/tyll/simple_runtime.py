@@ -50,7 +50,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from math import isfinite
 from types import MappingProxyType
-from typing import Any, NoReturn, TypeAlias
+from typing import Any, NoReturn
 
 from .context import Context, FrozenNameSet
 from .errors import TyllEvalError
@@ -65,9 +65,9 @@ TRUE = "t"         # the canonical true value, bound by CONSTANTS
 _ATOMS = (VARS, GLOBAL)
 _MACROS = (GLOBAL,)
 
-Form: TypeAlias = "tuple[SExpr, ...]"  # a call, head included
-Function: TypeAlias = "Callable[[Context, Form], Any]"
-Value: TypeAlias = "SExpr | Function"
+type Form = tuple[SExpr, ...]  # a call, head included
+type Function = Callable[[Context, Form], Any]
+type Value = SExpr | Function
 
 # ============================================================================
 # Utilities

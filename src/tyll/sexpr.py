@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import inf, log2
-from typing import Final, TypeAlias
+from typing import Final
 
 # ============================================================================
 # Utilities
@@ -107,8 +107,8 @@ class Number:
 # Canonical nil: the CPython empty tuple singleton.
 NIL: Final[tuple[()]] = ()
 
-Atom: TypeAlias = "str | Number"
-SExpr: TypeAlias = "str | Number | tuple[SExpr, ...]"
+type Atom = str | Number
+type SExpr = str | Number | tuple[SExpr, ...]
 
 
 def is_atom(x: SExpr) -> bool:

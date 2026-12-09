@@ -43,7 +43,7 @@ HASH: Final = 10      # #
 FORBIDDEN: Final = 11 # Cc (except tab, LF, CR), Cf, Z* except space
 ATOM: Final = 12      # token kind only, never a character class
 
-Token = tuple[int, "str | Number | tuple[()] | None", int]
+type Token = tuple[int, str | Number | tuple[()] | None, int]
 
 
 def _run(d: str) -> str:

@@ -29,20 +29,18 @@ from __future__ import annotations
 import reprlib
 from collections import defaultdict
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
-from typing import Any, TypeAlias, TypeVar
+from typing import Any
 
 from .errors import TyllEvalError
 from .sexpr import SExpr
 
-I = TypeVar("I")  # run() item type
-
 # definition(ctx, form): in an expansion list it returns the items that
 # replace the form (an atom or a call); in a call list it gets a call, its
 # result is ignored by run(), and it fails by raising.
-Definition: TypeAlias = "Callable[[Context, SExpr], Any]"
+type Definition = Callable[[Context, SExpr], Any]
 
 # A block entry that hides every key it returns True for.
-Predicate: TypeAlias = "Callable[[Hashable], bool]"
+type Predicate = Callable[[Hashable], bool]
 
 # ============================================================================
 # Utilities
@@ -202,7 +200,7 @@ class Context:
 
     def run(
         self,
-        items: Iterable[I],
+        items: Iterable[Any],
         lists: str | tuple[str, ...] = "global",
         calls: str | tuple[str, ...] = "run",
         max_depth: int = 100,
@@ -216,13 +214,13 @@ class Context:
         result._items = self._run(result, iter(items), _keys(lists), _keys(calls), max_depth)
         return result
 
-    def expand(self, items: Iterable[I], lists: str | tuple[str, ...] = "global", max_depth: int = 100) -> Run:
+    def expand(self, items: Iterable[Any], lists: str | tuple[str, ...] = "global", max_depth: int = 100) -> Run:
         """``run`` without calls."""
         return self.run(items, lists, (), max_depth)
 
     def _run(
-        self, result: Run, items: Iterator[I], names: tuple[str, ...], calls: tuple[str, ...], max_depth: int
-    ) -> Iterator[I | Any]:
+        self, result: Run, items: Iterator[Any], names: tuple[str, ...], calls: tuple[str, ...], max_depth: int
+    ) -> Iterator[Any]:
         """The generator behind a ``Run``; sets ``result.matched``.
 
         Flow, with stack = [items] (an explicit stack of iterators, so
