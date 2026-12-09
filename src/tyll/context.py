@@ -231,13 +231,11 @@ class Context:
         functions: own functions (``Registry``).
         block_expansions: block set per expansion list (``defaultdict`` of ``NameSet``).
         block_functions: blocked function names (``NameSet``).
-        max_expansion_depth: nesting limit of expansions producing expansions
-            (default 100); guards ``(a) -> (a)``.
     """
 
     __slots__ = (
         "expansions", "functions", "block_expansions", "block_functions",
-        "max_expansion_depth", "parent",
+        "parent",
     )
 
     def __init__(
@@ -246,7 +244,6 @@ class Context:
         parent: Context | None = None,
         block_expansions: Mapping[str, NameSet | FrozenNameSet] | None = None,
         block_functions: NameSet | FrozenNameSet | None = None,
-        max_expansion_depth: int = 100,
     ) -> None:
         # expansions = defaultdict(Registry); functions = Registry();
         # block_expansions: given -> stored as is (no copy, so a shared
@@ -258,7 +255,6 @@ class Context:
         self.functions: Registry[Function] = Registry()
         self.block_expansions = defaultdict(NameSet) if block_expansions is None else block_expansions
         self.block_functions = NameSet() if block_functions is None else block_functions
-        self.max_expansion_depth = max_expansion_depth
 
     def child(
         self,
@@ -267,13 +263,9 @@ class Context:
     ) -> Context:
         """A new context of ``type(self)`` with ``self`` as parent (subclasses add their own state).
 
-        The child gets its own blocks (fresh when None; given ones are stored
-        as is), and inherits ``max_expansion_depth``.
+        The child gets its own blocks (fresh when None; given ones are stored as is).
         """
-        return type(self)(
-            parent=self, block_expansions=block_expansions,
-            block_functions=block_functions, max_expansion_depth=self.max_expansion_depth,
-        )
+        return type(self)(parent=self, block_expansions=block_expansions, block_functions=block_functions)
 
     # ------------------------------------------------------------------------
     # Lookup
@@ -339,21 +331,23 @@ class Context:
     # Pipeline
     # ------------------------------------------------------------------------
 
-    def expand(self, items: Iterable[I], lists: str | tuple[str, ...] = "global") -> Iterator[I | Any]:
+    def expand(
+        self, items: Iterable[I], lists: str | tuple[str, ...] = "global", max_depth: int = 100
+    ) -> Iterator[I | Any]:
         """Lazily expand the top level of ``items`` with the given lists.
 
+        ``max_depth`` limits expansions producing expansions; it guards ``(a) -> (a)``.
         Flow, with names = _keys(lists) (once) and stack = [iter(items)] (an
         explicit stack of iterators, so splicing is lazy and nesting is
-        bounded by max_expansion_depth, not by Python recursion):
+        bounded by max_depth, not by Python recursion):
         - next item of the top iterator; exhausted -> pop; empty stack -> stop;
         - _match(item) -> a visible expansion in the first matching list:
-          - hook None: len(stack) > max_expansion_depth -> TyllEvalError;
+          - hook None: len(stack) > max_depth -> TyllEvalError;
             push iter(exp.expand(self, args)), so its output is expanded too;
           - hook given: yield from exp.hook(self, exp.expand(self, args));
         - otherwise yield item.
         """
         names = _keys(lists)
-        limit = self.max_expansion_depth
         stack: list[Iterator[Any]] = [iter(items)]
         while stack:
             for item in stack[-1]:
@@ -368,8 +362,8 @@ class Context:
                     yield item
                 elif exp.hook is None:
                     # stack[0] is the input, so len(stack) - 1 expansions are open.
-                    if len(stack) > limit:
-                        raise TyllEvalError(f"expansions nested deeper than {limit}: {reprlib.repr(item)}")
+                    if len(stack) > max_depth:
+                        raise TyllEvalError(f"expansions nested deeper than {max_depth}: {reprlib.repr(item)}")
                     stack.append(iter(exp.expand(self, args)))
                     break  # continue with the new top iterator
                 else:
@@ -383,12 +377,13 @@ class Context:
         expand: str | tuple[str, ...] = "global",
         evaluators: str | tuple[str, ...] = "run",
         processor: Processor[Any, R] | None = None,
+        max_depth: int = 100,
     ) -> R | bool:
         """Expand ``input``, call function evaluators, then process.
 
         Flow:
         - lists = _keys(expand); keys = _keys(evaluators), in priority order;
-        - items = list(self.expand(input, lists)): eager, so every evaluator
+        - items = list(self.expand(input, lists, max_depth)): eager, so every evaluator
           runs (and may fail) before the processor sees anything;
         - called = False; for each item: _split (tuples only) -> visible
           function -> the first key in ``keys`` it has an evaluator for ->
@@ -399,7 +394,7 @@ class Context:
         """
         lists = _keys(expand)
         keys = _keys(evaluators)
-        items = list(self.expand(input, lists))
+        items = list(self.expand(input, lists, max_depth))
         called = False
         for item in items:
             split = _split(item)

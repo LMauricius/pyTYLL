@@ -72,16 +72,14 @@ def test_frozen_nameset():
 # Context construction
 # ============================================================================
 
-def test_child_type_blocks_and_depth():
+def test_child_type_and_blocks():
     class Sub(Context):
         __slots__ = ()
 
-    root = Sub(max_expansion_depth=7)
+    root = Sub()
     c = root.child()
     assert c.parent is root and root.parent is None and type(c) is Sub
-    assert c.max_expansion_depth == 7
     assert c.block_functions is not root.block_functions
-    assert Context().max_expansion_depth == 100
 
 
 def test_blocks_are_stored_without_copying():
@@ -209,20 +207,20 @@ def test_unhashable_heads_never_match():
 
 
 def test_expand_depth_limit():
-    ctx = Context(max_expansion_depth=5)
+    ctx = Context()
     ctx.expansions["global"] += Expansion("loop", const(("loop",)))
     with pytest.raises(TyllEvalError):
-        list(ctx.expand([("loop",)]))
+        list(ctx.expand([("loop",)], max_depth=5))
 
 
 def test_expand_depth_limit_is_exact():
     # Chain e1 -> e2 -> ... -> eN -> "end": N nested expansions.
     def chain(n):
-        ctx = Context(max_expansion_depth=3)
+        ctx = Context()
         for i in range(1, n + 1):
             out = (f"e{i + 1}",) if i < n else "end"
             ctx.expansions["global"] += Expansion(f"e{i}", const(out))
-        return list(ctx.expand([("e1",)]))
+        return list(ctx.expand([("e1",)], max_depth=3))
     assert chain(3) == ["end"]
     with pytest.raises(TyllEvalError):
         chain(4)

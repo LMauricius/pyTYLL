@@ -35,5 +35,5 @@ class TyllEvalError(TyllError):
     """An evaluation failure raised by the library itself.
 
     Raised by ``Context`` (expansions nested deeper than
-    ``Context.max_expansion_depth``) and by ``simple_runtime`` built-ins.
+    the ``max_depth`` of ``Context.expand``) and by ``simple_runtime`` built-ins.
     """
